@@ -1,0 +1,1058 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — IronPulse Gym Automation OS
+// ===============================================================
+//
+// All 16 collections are flat top-level collections strictly isolated per
+// authenticated gym owner (`request.auth.uid`). No collection is public or
+// shared across users, and no client-controlled role fields are trusted.
+//
+// Note on date/time strings:
+//   The application stores dates and timestamps as ISO 8601 strings
+//   (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS(.fff)?(Z|±HH:MM)?`). Attendance
+//   `checkInAt` / `checkOutAt` strictly require canonical UTC milliseconds
+//   (`YYYY-MM-DDTHH:MM:SS.fffZ`). Regex checks validate format (and
+//   month/day/hour/minute/second bounds), not calendar logic such as leap
+//   years or 30-day months.
+//
+// Collection: /gyms/{gymId}
+// Document ID: Must equal `request.auth.uid` (no list access)
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == gymId == auth.uid)
+//   - id: string (optional, must equal gymId; included when SettingsView spreads snapshot)
+//   - name: string (required, 1..120)
+//   - tagline: string (optional, <= 160)
+//   - phone: string (optional, <= 30, phone chars)
+//   - whatsapp: string (optional, <= 30, phone chars)
+//   - address: string (optional, <= 300)
+//   - city: string (optional, <= 80)
+//   - gstin: string (optional, <= 30)
+//   - upiId: string (optional, '' or valid UPI VPA handle, <= 100)
+//   - upiPayeeName: string (optional, <= 120)
+//   - gstEnabled: bool (optional)
+//   - gstRate: number (optional, 0..100)
+//   - openTime: string (optional, '' or HH:MM, <= 20)
+//   - closeTime: string (optional, '' or HH:MM, <= 20)
+//   - graceDays: int (optional, 0..365)
+//   - autoFreezeDays: int (optional, 1..365)
+//   - currency: string (optional, <= 10)
+//   - updatedAt: string (optional, '' or ISO date/datetime, <= 64)
+//
+// Collection: /plans/{planId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..100)
+//   - durationDays: int (required, 1..3650)
+//   - price: number (required, 0..10000000)
+//   - gstRate: number (optional, 0..100)
+//   - category: string (optional, enum: strength|cardio|pt|combo|student|couple)
+//   - perks: string (optional, <= 400)
+//   - active: bool (optional)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /members/{memberId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - code: string (required, 1..32, immutable on update)
+//   - name: string (required, 1..120)
+//   - phone: string (required, 1..30, phone chars, >= 1 digit)
+//   - email: string (optional, '' or valid email, <= 160)
+//   - gender: string (optional, enum: male|female|other|'')
+//   - dob: string (optional, '' or YYYY-MM-DD)
+//   - goal: string (optional, <= 120)
+//   - planId: string (optional, <= 128)
+//   - planName: string (optional, <= 100)
+//   - trainerId: string (optional, <= 128)
+//   - trainerName: string (optional, <= 120)
+//   - locker: string (optional, <= 30)
+//   - startDate: string (optional, '' or YYYY-MM-DD)
+//   - expiryDate: string (optional, '' or YYYY-MM-DD; >= startDate when both present)
+//   - feeAmount: number (optional, 0..10000000)
+//   - paidAmount: number (optional, 0..10000000)
+//   - dueAmount: number (optional, 0..10000000)
+//   - status: string (required, enum: active|expiring|overdue|frozen)
+//   - emergencyContact: string (optional, <= 120)
+//   - medicalNotes: string (optional, <= 500)
+//   - lastCheckIn: string (optional, '' or ISO date/datetime, <= 64)
+//   - streak: int (optional, 0..100000)
+//   - totalVisits: int (optional, 0..1000000)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//   - updatedAt: string (optional, '' or ISO date/datetime, <= 64)
+//
+// Collection: /attendance/{attId} (no delete; non-empty checkOutAt requires allowed gateResult and >= checkInAt on create and update; update only sets checkOutAt once)
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - memberId: string (required, 1..128, immutable)
+//   - memberCode: string (optional, <= 32, immutable)
+//   - memberName: string (required, 1..120, immutable)
+//   - checkInAt: string (required, canonical UTC YYYY-MM-DDTHH:MM:SS.fffZ, immutable)
+//   - checkOutAt: string (optional, '' or canonical UTC YYYY-MM-DDTHH:MM:SS.fffZ; set once >= checkInAt)
+//   - dateKey: string (optional, '' or YYYY-MM-DD, immutable)
+//   - hour: int (optional, 0..23, immutable)
+//   - method: string (optional, enum: qr|kiosk|manual, immutable)
+//   - gateResult: string (required, enum: allowed|blocked_frozen|blocked_expired, immutable)
+//   - note: string (optional, <= 200, immutable)
+//
+// Collection: /payments/{payId} (no delete; tightened GST math enforced on create)
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - invoiceNo: string (required, 1..40, immutable)
+//   - memberId: string (optional, <= 128, immutable)
+//   - memberName: string (required, 1..120, immutable)
+//   - memberPhone: string (optional, <= 30, phone chars, >= 1 digit, immutable)
+//   - planId: string (optional, <= 128, immutable)
+//   - planName: string (optional, <= 100, immutable)
+//   - baseAmount: number (required when totalAmount > 0, 0..10000000, immutable)
+//   - discount: number (optional, 0..10000000, immutable, <= baseAmount)
+//   - gstRate: number (optional, 0..100, immutable)
+//   - gstAmount: number (optional, 0..10000000, immutable)
+//   - totalAmount: number (required, 0..10000000, immutable)
+//   - method: string (required, enum: upi|cash|card|bank; immutable when status is paid/refunded)
+//   - status: string (required, enum: paid|partial|pending|refunded; valid transitions enforced)
+//   - paidDate: string (optional, '' or YYYY-MM-DD, immutable)
+//   - reference: string (optional, <= 100; immutable when status is paid/refunded)
+//   - notes: string (optional, <= 300)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /expenses/{expId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - title: string (required, 1..140)
+//   - category: string (required, enum: rent|salary|electricity|equipment|supplements|marketing|other)
+//   - amount: number (required, 0..100000000)
+//   - date: string (required, YYYY-MM-DD)
+//   - method: string (optional, enum: upi|cash|card|bank|'')
+//   - vendor: string (optional, <= 120)
+//   - notes: string (optional, <= 300)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /leads/{leadId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - id: string (optional, must equal leadId; included when MembersView spreads snapshot)
+//   - name: string (required, 1..120)
+//   - phone: string (required, 1..30, phone chars, >= 1 digit)
+//   - source: string (optional, enum: walk-in|instagram|google|referral|whatsapp|'')
+//   - interest: string (optional, <= 120)
+//   - trialDate: string (optional, '' or YYYY-MM-DD)
+//   - followUpDate: string (optional, '' or YYYY-MM-DD)
+//   - stage: string (required, enum: new|trial_booked|followed_up|converted|lost)
+//   - notes: string (optional, <= 400)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /trainers/{trainerId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..120)
+//   - phone: string (optional, <= 30, phone chars, >= 1 digit)
+//   - specialty: string (required, 1..120)
+//   - shift: string (optional, <= 80)
+//   - salary: number (optional, 0..10000000)
+//   - commissionPct: number (optional, 0..100)
+//   - ptClients: int (optional, 0..10000)
+//   - rating: number (optional, 0..5)
+//   - status: string (required, enum: active|inactive|on_leave)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /classes/{classId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..120)
+//   - trainerName: string (optional, <= 120)
+//   - daySchedule: string (optional, <= 80)
+//   - timeSlot: string (optional, <= 60)
+//   - room: string (optional, <= 60)
+//   - capacity: int (required, 1..5000)
+//   - bookedCount: int (optional, 0..5000, <= capacity)
+//   - status: string (required, enum: open|full|cancelled; consistent with bookedCount/capacity)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /equipment/{eqId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..120)
+//   - zone: string (required, 1..60)
+//   - quantity: int (optional, 1..10000)
+//   - condition: string (required, enum: good|needs_service|out_of_order)
+//   - lastServiceDate: string (optional, '' or YYYY-MM-DD)
+//   - nextServiceDate: string (optional, '' or YYYY-MM-DD)
+//   - vendor: string (optional, <= 120)
+//   - notes: string (optional, <= 300)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /products/{prodId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..120)
+//   - category: string (optional, enum: protein|creatine|preworkout|bcaa|gear|drink|'')
+//   - price: number (required, 0..10000000)
+//   - costPrice: number (optional, 0..10000000)
+//   - stock: int (required, 0..1000000)
+//   - minStock: int (optional, 0..100000)
+//   - unit: string (optional, <= 30)
+//   - soldCount: int (optional, 0..10000000)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /workouts/{workoutId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..120)
+//   - goal: string (required, 1..80)
+//   - level: string (required, enum: beginner|intermediate|advanced)
+//   - daysPerWeek: int (optional, 1..7)
+//   - scheduleText: string (optional, <= 1500)
+//   - assignedTo: string (optional, <= 200)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /diets/{dietId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..120)
+//   - type: string (required, enum: veg|non_veg|egg|vegan)
+//   - goal: string (optional, <= 80)
+//   - calories: number (required, 0..20000)
+//   - proteinG: number (optional, 0..2000)
+//   - carbsG: number (optional, 0..2000)
+//   - fatsG: number (optional, 0..1000)
+//   - mealsText: string (optional, <= 1500)
+//   - assignedTo: string (optional, <= 200)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /progress/{progId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - memberId: string (optional, <= 128, immutable)
+//   - memberName: string (required, 1..120)
+//   - date: string (required, YYYY-MM-DD)
+//   - weightKg: number (required, > 0 and <= 500)
+//   - heightCm: number (optional, 0..300)
+//   - bodyFatPct: number (optional, 0..100)
+//   - chestIn: number (optional, 0..200)
+//   - waistIn: number (optional, 0..200)
+//   - armsIn: number (optional, 0..200)
+//   - bmi: number (optional, 0..200)
+//   - notes: string (optional, <= 300)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /automations/{ruleId}
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - name: string (required, 1..140)
+//   - triggerType: string (required, enum: expiry_before|overdue_after|inactive_days|birthday|welcome|lead_followup|low_stock|equipment_service|trainer_payout)
+//   - daysThreshold: int (optional, 0..3650)
+//   - channel: string (required, enum: whatsapp|sms|app|freeze)
+//   - enabled: bool (optional)
+//   - template: string (required, 1..1000)
+//   - runCount: int (optional, 0..10000000)
+//   - lastRunAt: string (optional, '' or ISO date/datetime, <= 64)
+//   - createdAt: string (optional, immutable, '' or ISO date/datetime, <= 64)
+//
+// Collection: /automationLogs/{logId} (no delete; created as queued with empty sentAt)
+// Fields:
+//   - ownerId: string (required, 1..128, immutable, == auth.uid)
+//   - ruleId: string (optional, <= 128, immutable)
+//   - ruleName: string (required, 1..140, immutable)
+//   - targetType: string (optional, enum: member|lead|product|equipment|trainer|'', immutable)
+//   - targetId: string (optional, <= 128, immutable)
+//   - targetName: string (required, 1..120, immutable)
+//   - phone: string (optional, <= 30, phone chars, >= 1 digit, immutable)
+//   - channel: string (required, enum: whatsapp|sms|app|freeze, immutable)
+//   - message: string (required, 1..1200, immutable)
+//   - status: string (required, enum: queued|sent|dismissed; prevents sent -> queued rollback)
+//   - triggeredAt: string (optional, '' or ISO date/datetime, <= 64, immutable)
+//   - sentAt: string (optional, '' or ISO date/datetime, <= 64; non-empty and immutable once sent, '' for queued/dismissed)
+//
+// Note on foreign keys:
+//   Cross-document `get()` checks are intentionally omitted for `memberId`,
+//   `planId`, `trainerId`, `ruleId`, and `targetId` because `loadDemoData()`
+//   batches prefixed doc IDs (e.g., `${uid8}-mem-1`) while storing raw seed
+//   foreign keys (e.g., `mem-1`). `members.planId` and `members.trainerId`
+//   remain mutable for renewals and trainer reassignments, while historical
+//   reference fields (`payments.planId`, `payments.memberId`,
+//   `attendance.memberId`, `progress.memberId`, `automationLogs.ruleId`, and
+//   `automationLogs.targetId`) are locked immutable on update.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth & Ownership Helpers
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function isUpdatingOwnDoc() {
+      return isAuthenticated() &&
+        resource.data.ownerId == request.auth.uid &&
+        request.resource.data.ownerId == resource.data.ownerId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Schema & Primitive Validation Helpers
+    // ===============================================================
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 160 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?[.])+[a-zA-Z]{2,}$");
+    }
+
+    function isValidDate(dateStr) {
+      return dateStr is string &&
+        dateStr.size() == 10 &&
+        dateStr.matches("^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$");
+    }
+
+    function isValidDateOrDateTime(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 64 &&
+        dateStr.matches("^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])(T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]{1,9})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?$");
+    }
+
+    function isValidUtcDateTime(str) {
+      return str is string &&
+        str.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][.][0-9]{3}Z$');
+    }
+
+    function isValidTime(timeStr) {
+      return timeStr is string &&
+        timeStr.size() <= 20 &&
+        timeStr.matches("^([01][0-9]|2[0-3]):[0-5][0-9]$");
+    }
+
+    function reqString(data, field, minLen, maxLen) {
+      return (field in data) &&
+        data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen &&
+        data[field].trim().size() >= minLen;
+    }
+
+    function optString(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function reqPhone(data, field, maxLen) {
+      return (field in data) &&
+        data[field] is string &&
+        data[field].size() >= 1 &&
+        data[field].size() <= maxLen &&
+        data[field].matches("^[0-9+() -]*[0-9][0-9+() -]*$");
+    }
+
+    function optPhone(data, field, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() <= maxLen &&
+         (data[field].size() == 0 ||
+          data[field].matches("^[0-9+() -]*[0-9][0-9+() -]*$")));
+    }
+
+    function optEmail(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() <= 160 &&
+         (data[field].size() == 0 || isValidEmail(data[field])));
+    }
+
+    function optUpiId(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() <= 100 &&
+         (data[field].size() == 0 ||
+          data[field].matches('^[a-zA-Z0-9._-]+@[a-zA-Z0-9]+$')));
+    }
+
+    function reqDate(data, field) {
+      return (field in data) && isValidDate(data[field]);
+    }
+
+    function optDate(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field].size() == 0 || isValidDate(data[field])));
+    }
+
+    function reqDateTime(data, field) {
+      return (field in data) && isValidDateOrDateTime(data[field]);
+    }
+
+    function optDateTime(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field].size() == 0 || isValidDateOrDateTime(data[field])));
+    }
+
+    function reqUtcDateTime(data, field) {
+      return (field in data) && isValidUtcDateTime(data[field]);
+    }
+
+    function optUtcDateTime(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field].size() == 0 || isValidUtcDateTime(data[field])));
+    }
+
+    function optTime(data, field) {
+      return !(field in data) ||
+        (data[field] is string &&
+         (data[field].size() == 0 || isValidTime(data[field])));
+    }
+
+    function reqNumber(data, field, minVal, maxVal) {
+      return (field in data) &&
+        data[field] is number &&
+        data[field] >= minVal &&
+        data[field] <= maxVal;
+    }
+
+    function reqPositiveNumber(data, field, maxVal) {
+      return (field in data) &&
+        data[field] is number &&
+        data[field] > 0 &&
+        data[field] <= maxVal;
+    }
+
+    function optNumber(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is number &&
+         data[field] >= minVal &&
+         data[field] <= maxVal);
+    }
+
+    function reqInt(data, field, minVal, maxVal) {
+      return (field in data) &&
+        data[field] is int &&
+        data[field] >= minVal &&
+        data[field] <= maxVal;
+    }
+
+    function optInt(data, field, minVal, maxVal) {
+      return !(field in data) ||
+        (data[field] is int &&
+         data[field] >= minVal &&
+         data[field] <= maxVal);
+    }
+
+    function optBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function reqEnum(data, field, allowed) {
+      return (field in data) && (data[field] is string) && (data[field] in allowed);
+    }
+
+    function optEnum(data, field, allowed) {
+      return !(field in data) || ((data[field] is string) && (data[field] in allowed));
+    }
+
+    function optMatchingId(data, docId) {
+      return !('id' in data) ||
+        (data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id == docId);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidGym(data, gymId) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'id', 'name', 'tagline', 'phone', 'whatsapp', 'address',
+          'city', 'gstin', 'upiId', 'upiPayeeName', 'gstEnabled', 'gstRate',
+          'openTime', 'closeTime', 'graceDays', 'autoFreezeDays', 'currency',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        data.ownerId == gymId &&
+        optMatchingId(data, gymId) &&
+        reqString(data, 'name', 1, 120) &&
+        optString(data, 'tagline', 160) &&
+        optPhone(data, 'phone', 30) &&
+        optPhone(data, 'whatsapp', 30) &&
+        optString(data, 'address', 300) &&
+        optString(data, 'city', 80) &&
+        optString(data, 'gstin', 30) &&
+        optUpiId(data, 'upiId') &&
+        optString(data, 'upiPayeeName', 120) &&
+        optBool(data, 'gstEnabled') &&
+        optNumber(data, 'gstRate', 0, 100) &&
+        optTime(data, 'openTime') &&
+        optTime(data, 'closeTime') &&
+        optInt(data, 'graceDays', 0, 365) &&
+        optInt(data, 'autoFreezeDays', 1, 365) &&
+        optString(data, 'currency', 10) &&
+        optDateTime(data, 'updatedAt');
+    }
+
+    function isValidPlan(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'durationDays', 'price', 'gstRate',
+          'category', 'perks', 'active', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'durationDays', 'price']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 100) &&
+        reqInt(data, 'durationDays', 1, 3650) &&
+        reqNumber(data, 'price', 0, 10000000) &&
+        optNumber(data, 'gstRate', 0, 100) &&
+        optEnum(data, 'category', ['strength', 'cardio', 'pt', 'combo', 'student', 'couple']) &&
+        optString(data, 'perks', 400) &&
+        optBool(data, 'active') &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidMember(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'code', 'name', 'phone', 'email', 'gender', 'dob', 'goal',
+          'planId', 'planName', 'trainerId', 'trainerName', 'locker',
+          'startDate', 'expiryDate', 'feeAmount', 'paidAmount', 'dueAmount',
+          'status', 'emergencyContact', 'medicalNotes', 'lastCheckIn',
+          'streak', 'totalVisits', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'code', 'name', 'phone', 'status']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'code', 1, 32) &&
+        reqString(data, 'name', 1, 120) &&
+        reqPhone(data, 'phone', 30) &&
+        optEmail(data, 'email') &&
+        optEnum(data, 'gender', ['male', 'female', 'other', '']) &&
+        optDate(data, 'dob') &&
+        optString(data, 'goal', 120) &&
+        optString(data, 'planId', 128) &&
+        optString(data, 'planName', 100) &&
+        optString(data, 'trainerId', 128) &&
+        optString(data, 'trainerName', 120) &&
+        optString(data, 'locker', 30) &&
+        optDate(data, 'startDate') &&
+        optDate(data, 'expiryDate') &&
+        (data.get('startDate', '') == '' || data.get('expiryDate', '') == '' || data.expiryDate >= data.startDate) &&
+        optNumber(data, 'feeAmount', 0, 10000000) &&
+        optNumber(data, 'paidAmount', 0, 10000000) &&
+        optNumber(data, 'dueAmount', 0, 10000000) &&
+        reqEnum(data, 'status', ['active', 'expiring', 'overdue', 'frozen']) &&
+        optString(data, 'emergencyContact', 120) &&
+        optString(data, 'medicalNotes', 500) &&
+        optDateTime(data, 'lastCheckIn') &&
+        optInt(data, 'streak', 0, 100000) &&
+        optInt(data, 'totalVisits', 0, 1000000) &&
+        optDateTime(data, 'createdAt') &&
+        optDateTime(data, 'updatedAt');
+    }
+
+    function isValidAttendance(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'memberId', 'memberCode', 'memberName', 'checkInAt',
+          'checkOutAt', 'dateKey', 'hour', 'method', 'gateResult', 'note'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'memberId', 'memberName', 'checkInAt', 'gateResult']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'memberId', 1, 128) &&
+        optString(data, 'memberCode', 32) &&
+        reqString(data, 'memberName', 1, 120) &&
+        reqUtcDateTime(data, 'checkInAt') &&
+        optUtcDateTime(data, 'checkOutAt') &&
+        optDate(data, 'dateKey') &&
+        optInt(data, 'hour', 0, 23) &&
+        optEnum(data, 'method', ['qr', 'kiosk', 'manual']) &&
+        reqEnum(data, 'gateResult', ['allowed', 'blocked_frozen', 'blocked_expired']) &&
+        optString(data, 'note', 200);
+    }
+
+    function isValidPayment(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'invoiceNo', 'memberId', 'memberName', 'memberPhone',
+          'planId', 'planName', 'baseAmount', 'discount', 'gstRate',
+          'gstAmount', 'totalAmount', 'method', 'status', 'paidDate',
+          'reference', 'notes', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'invoiceNo', 'memberName', 'totalAmount', 'method', 'status']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'invoiceNo', 1, 40) &&
+        optString(data, 'memberId', 128) &&
+        reqString(data, 'memberName', 1, 120) &&
+        optPhone(data, 'memberPhone', 30) &&
+        optString(data, 'planId', 128) &&
+        optString(data, 'planName', 100) &&
+        optNumber(data, 'baseAmount', 0, 10000000) &&
+        optNumber(data, 'discount', 0, 10000000) &&
+        optNumber(data, 'gstRate', 0, 100) &&
+        optNumber(data, 'gstAmount', 0, 10000000) &&
+        reqNumber(data, 'totalAmount', 0, 10000000) &&
+        reqEnum(data, 'method', ['upi', 'cash', 'card', 'bank']) &&
+        reqEnum(data, 'status', ['paid', 'partial', 'pending', 'refunded']) &&
+        optDate(data, 'paidDate') &&
+        optString(data, 'reference', 100) &&
+        optString(data, 'notes', 300) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidExpense(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'title', 'category', 'amount', 'date',
+          'method', 'vendor', 'notes', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'title', 'category', 'amount', 'date']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'title', 1, 140) &&
+        reqEnum(data, 'category', ['rent', 'salary', 'electricity', 'equipment', 'supplements', 'marketing', 'other']) &&
+        reqNumber(data, 'amount', 0, 100000000) &&
+        reqDate(data, 'date') &&
+        optEnum(data, 'method', ['upi', 'cash', 'card', 'bank', '']) &&
+        optString(data, 'vendor', 120) &&
+        optString(data, 'notes', 300) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidLead(data, leadId) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'id', 'name', 'phone', 'source', 'interest',
+          'trialDate', 'followUpDate', 'stage', 'notes', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'phone', 'stage']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        optMatchingId(data, leadId) &&
+        reqString(data, 'name', 1, 120) &&
+        reqPhone(data, 'phone', 30) &&
+        optEnum(data, 'source', ['walk-in', 'instagram', 'google', 'referral', 'whatsapp', '']) &&
+        optString(data, 'interest', 120) &&
+        optDate(data, 'trialDate') &&
+        optDate(data, 'followUpDate') &&
+        reqEnum(data, 'stage', ['new', 'trial_booked', 'followed_up', 'converted', 'lost']) &&
+        optString(data, 'notes', 400) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidTrainer(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'phone', 'specialty', 'shift', 'salary',
+          'commissionPct', 'ptClients', 'rating', 'status', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'specialty', 'status']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 120) &&
+        optPhone(data, 'phone', 30) &&
+        reqString(data, 'specialty', 1, 120) &&
+        optString(data, 'shift', 80) &&
+        optNumber(data, 'salary', 0, 10000000) &&
+        optNumber(data, 'commissionPct', 0, 100) &&
+        optInt(data, 'ptClients', 0, 10000) &&
+        optNumber(data, 'rating', 0, 5) &&
+        reqEnum(data, 'status', ['active', 'inactive', 'on_leave']) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidGymClass(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'trainerName', 'daySchedule', 'timeSlot',
+          'room', 'capacity', 'bookedCount', 'status', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'capacity', 'status']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 120) &&
+        optString(data, 'trainerName', 120) &&
+        optString(data, 'daySchedule', 80) &&
+        optString(data, 'timeSlot', 60) &&
+        optString(data, 'room', 60) &&
+        reqInt(data, 'capacity', 1, 5000) &&
+        optInt(data, 'bookedCount', 0, 5000) &&
+        reqEnum(data, 'status', ['open', 'full', 'cancelled']) &&
+        (
+          (!('bookedCount' in data) && data.status != 'full') ||
+          (
+            ('bookedCount' in data) &&
+            data.bookedCount <= data.capacity &&
+            (
+              data.status == 'cancelled' ||
+              (data.status == 'full' && data.bookedCount == data.capacity) ||
+              (data.status == 'open' && data.bookedCount < data.capacity)
+            )
+          )
+        ) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidEquipment(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'zone', 'quantity', 'condition',
+          'lastServiceDate', 'nextServiceDate', 'vendor', 'notes', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'zone', 'condition']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 120) &&
+        reqString(data, 'zone', 1, 60) &&
+        optInt(data, 'quantity', 1, 10000) &&
+        reqEnum(data, 'condition', ['good', 'needs_service', 'out_of_order']) &&
+        optDate(data, 'lastServiceDate') &&
+        optDate(data, 'nextServiceDate') &&
+        optString(data, 'vendor', 120) &&
+        optString(data, 'notes', 300) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidProduct(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'category', 'price', 'costPrice',
+          'stock', 'minStock', 'unit', 'soldCount', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'price', 'stock']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 120) &&
+        optEnum(data, 'category', ['protein', 'creatine', 'preworkout', 'bcaa', 'gear', 'drink', '']) &&
+        reqNumber(data, 'price', 0, 10000000) &&
+        optNumber(data, 'costPrice', 0, 10000000) &&
+        reqInt(data, 'stock', 0, 1000000) &&
+        optInt(data, 'minStock', 0, 100000) &&
+        optString(data, 'unit', 30) &&
+        optInt(data, 'soldCount', 0, 10000000) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidWorkout(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'goal', 'level', 'daysPerWeek',
+          'scheduleText', 'assignedTo', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'goal', 'level']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 120) &&
+        reqString(data, 'goal', 1, 80) &&
+        reqEnum(data, 'level', ['beginner', 'intermediate', 'advanced']) &&
+        optInt(data, 'daysPerWeek', 1, 7) &&
+        optString(data, 'scheduleText', 1500) &&
+        optString(data, 'assignedTo', 200) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidDiet(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'type', 'goal', 'calories', 'proteinG',
+          'carbsG', 'fatsG', 'mealsText', 'assignedTo', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'type', 'calories']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 120) &&
+        reqEnum(data, 'type', ['veg', 'non_veg', 'egg', 'vegan']) &&
+        optString(data, 'goal', 80) &&
+        reqNumber(data, 'calories', 0, 20000) &&
+        optNumber(data, 'proteinG', 0, 2000) &&
+        optNumber(data, 'carbsG', 0, 2000) &&
+        optNumber(data, 'fatsG', 0, 1000) &&
+        optString(data, 'mealsText', 1500) &&
+        optString(data, 'assignedTo', 200) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidProgress(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'memberId', 'memberName', 'date', 'weightKg',
+          'heightCm', 'bodyFatPct', 'chestIn', 'waistIn', 'armsIn',
+          'bmi', 'notes', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'memberName', 'date', 'weightKg']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        optString(data, 'memberId', 128) &&
+        reqString(data, 'memberName', 1, 120) &&
+        reqDate(data, 'date') &&
+        reqPositiveNumber(data, 'weightKg', 500) &&
+        optNumber(data, 'heightCm', 0, 300) &&
+        optNumber(data, 'bodyFatPct', 0, 100) &&
+        optNumber(data, 'chestIn', 0, 200) &&
+        optNumber(data, 'waistIn', 0, 200) &&
+        optNumber(data, 'armsIn', 0, 200) &&
+        optNumber(data, 'bmi', 0, 200) &&
+        optString(data, 'notes', 300) &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidAutomationRule(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'name', 'triggerType', 'daysThreshold', 'channel',
+          'enabled', 'template', 'runCount', 'lastRunAt', 'createdAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'name', 'triggerType', 'channel', 'template']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        reqString(data, 'name', 1, 140) &&
+        reqEnum(data, 'triggerType', [
+          'expiry_before', 'overdue_after', 'inactive_days', 'birthday',
+          'welcome', 'lead_followup', 'low_stock', 'equipment_service', 'trainer_payout'
+        ]) &&
+        optInt(data, 'daysThreshold', 0, 3650) &&
+        reqEnum(data, 'channel', ['whatsapp', 'sms', 'app', 'freeze']) &&
+        optBool(data, 'enabled') &&
+        reqString(data, 'template', 1, 1000) &&
+        optInt(data, 'runCount', 0, 10000000) &&
+        optDateTime(data, 'lastRunAt') &&
+        optDateTime(data, 'createdAt');
+    }
+
+    function isValidAutomationLog(data) {
+      return hasOnlyAllowedFields(data, [
+          'ownerId', 'ruleId', 'ruleName', 'targetType', 'targetId',
+          'targetName', 'phone', 'channel', 'message', 'status',
+          'triggeredAt', 'sentAt'
+        ]) &&
+        hasRequiredFields(data, ['ownerId', 'ruleName', 'targetName', 'channel', 'message', 'status']) &&
+        reqString(data, 'ownerId', 1, 128) &&
+        optString(data, 'ruleId', 128) &&
+        reqString(data, 'ruleName', 1, 140) &&
+        optEnum(data, 'targetType', ['member', 'lead', 'product', 'equipment', 'trainer', '']) &&
+        optString(data, 'targetId', 128) &&
+        reqString(data, 'targetName', 1, 120) &&
+        optPhone(data, 'phone', 30) &&
+        reqEnum(data, 'channel', ['whatsapp', 'sms', 'app', 'freeze']) &&
+        reqString(data, 'message', 1, 1200) &&
+        reqEnum(data, 'status', ['queued', 'sent', 'dismissed']) &&
+        optDateTime(data, 'triggeredAt') &&
+        optDateTime(data, 'sentAt');
+    }
+
+    function isValidPaymentMath(data) {
+      let base = data.get('baseAmount', 0);
+      let disc = data.get('discount', 0);
+      let rate = data.get('gstRate', 0);
+      let gst = data.get('gstAmount', 0);
+      let taxable = base - disc;
+      return (('baseAmount' in data) || data.totalAmount == 0) &&
+        disc <= base &&
+        math.abs(gst - (taxable * rate / 100.0)) <= 0.51 &&
+        math.abs(data.totalAmount - (taxable + gst)) <= 0.01;
+    }
+
+    function isValidPaymentStatusTransition(prevStatus, nextStatus) {
+      return nextStatus == prevStatus ||
+        (prevStatus == 'pending' && nextStatus == 'partial') ||
+        (prevStatus in ['pending', 'partial'] && nextStatus in ['paid', 'refunded']) ||
+        (prevStatus == 'paid' && nextStatus == 'refunded');
+    }
+
+    function isValidLogStatusTransition(prevStatus, nextStatus) {
+      return nextStatus == prevStatus ||
+        (prevStatus == 'queued' && (nextStatus in ['sent', 'dismissed'])) ||
+        (prevStatus == 'dismissed' && nextStatus == 'sent');
+    }
+
+    // ===============================================================
+    // Collection Rules (Strict Owner-Only Isolation)
+    // ===============================================================
+
+    // Gym profile: document ID must match auth UID; no collection listing.
+    // `resource == null` allows initial onSnapshot before first save.
+    match /gyms/{gymId} {
+      allow get: if isOwner(gymId) &&
+        (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if false;
+      allow create: if isOwner(gymId) &&
+        isCreatingOwnDoc() &&
+        isValidGym(request.resource.data, gymId);
+      allow update: if isOwner(gymId) &&
+        isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId']) &&
+        isValidGym(request.resource.data, gymId);
+      allow delete: if isOwner(gymId) && isDocOwner();
+    }
+
+    match /plans/{planId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidPlan(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidPlan(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /members/{memberId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidMember(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'code', 'createdAt']) &&
+        isValidMember(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /attendance/{attId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() &&
+        isValidAttendance(request.resource.data) &&
+        (request.resource.data.get('checkOutAt', '') == '' ||
+          (request.resource.data.gateResult == 'allowed' &&
+           request.resource.data.checkOutAt >= request.resource.data.checkInAt));
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged([
+          'ownerId', 'memberId', 'memberCode', 'memberName',
+          'checkInAt', 'dateKey', 'hour', 'method', 'gateResult', 'note'
+        ]) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt']) &&
+        resource.data.gateResult == 'allowed' &&
+        resource.data.get('checkOutAt', '') == '' &&
+        isValidAttendance(request.resource.data) &&
+        request.resource.data.get('checkOutAt', '') != '' &&
+        request.resource.data.checkOutAt >= resource.data.checkInAt;
+      allow delete: if false;
+    }
+
+    match /payments/{payId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() &&
+        isValidPayment(request.resource.data) &&
+        isValidPaymentMath(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged([
+          'ownerId', 'invoiceNo', 'memberId', 'planId', 'memberName',
+          'memberPhone', 'planName', 'baseAmount', 'discount', 'gstRate',
+          'gstAmount', 'totalAmount', 'paidDate', 'createdAt'
+        ]) &&
+        (!(resource.data.status in ['paid', 'refunded']) ||
+          areImmutableFieldsUnchanged(['method', 'reference'])) &&
+        isValidPaymentStatusTransition(resource.data.status, request.resource.data.status) &&
+        isValidPayment(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /expenses/{expId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidExpense(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidExpense(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /leads/{leadId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidLead(request.resource.data, leadId);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidLead(request.resource.data, leadId);
+      allow delete: if isDocOwner();
+    }
+
+    match /trainers/{trainerId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidTrainer(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidTrainer(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /classes/{classId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidGymClass(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidGymClass(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /equipment/{eqId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidEquipment(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidEquipment(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /products/{prodId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidProduct(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidProduct(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /workouts/{workoutId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidWorkout(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidWorkout(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /diets/{dietId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidDiet(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidDiet(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /progress/{progId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidProgress(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'memberId', 'createdAt']) &&
+        isValidProgress(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /automations/{ruleId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() && isValidAutomationRule(request.resource.data);
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        isValidAutomationRule(request.resource.data);
+      allow delete: if isDocOwner();
+    }
+
+    match /automationLogs/{logId} {
+      allow read: if isDocOwner();
+      allow create: if isCreatingOwnDoc() &&
+        isValidAutomationLog(request.resource.data) &&
+        request.resource.data.status == 'queued' &&
+        request.resource.data.get('sentAt', '') == '';
+      allow update: if isUpdatingOwnDoc() &&
+        areImmutableFieldsUnchanged([
+          'ownerId', 'ruleId', 'ruleName', 'targetType', 'targetId',
+          'targetName', 'phone', 'channel', 'message', 'triggeredAt'
+        ]) &&
+        isValidAutomationLog(request.resource.data) &&
+        isValidLogStatusTransition(resource.data.status, request.resource.data.status) &&
+        (resource.data.status != 'sent' || areImmutableFieldsUnchanged(['sentAt'])) &&
+        (request.resource.data.status != 'sent' || request.resource.data.get('sentAt', '') != '') &&
+        (request.resource.data.status != 'queued' || request.resource.data.get('sentAt', '') == '') &&
+        (request.resource.data.status != 'dismissed' || request.resource.data.get('sentAt', '') == '');
+      allow delete: if false;
+    }
+
+    // Default deny for all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

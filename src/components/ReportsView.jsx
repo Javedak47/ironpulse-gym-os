@@ -1,0 +1,285 @@
+import { useMemo } from 'react';
+import {
+  BarChart3,
+  Download,
+  IndianRupee,
+  Printer,
+  TrendingUp,
+  Users
+} from 'lucide-react';
+import {
+  deriveMemberStatus,
+  exportToCsv,
+  formatINR,
+  todayISO
+} from '../lib/automation.js';
+
+function monthKey(dateStr) {
+  return String(dateStr || '').slice(0, 7);
+}
+
+function lastSixMonths() {
+  const arr = [];
+  const now = new Date();
+  for (let i = 5; i >= 0; i -= 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = d.toLocaleDateString('en-IN', { month: 'short' });
+    arr.push({ key, label });
+  }
+  return arr;
+}
+
+export default function ReportsView({
+  gym,
+  members,
+  plans,
+  payments,
+  expenses,
+  leads,
+  trainers,
+  attendance
+}) {
+  const today = todayISO();
+
+  const monthlyTrend = useMemo(() => {
+    const months = lastSixMonths();
+    return months.map((m) => {
+      const rev = payments
+        .filter((p) => monthKey(p.paidDate) === m.key)
+        .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+      const exp = expenses
+        .filter((e) => monthKey(e.date) === m.key)
+        .reduce((s, e) => s + Number(e.amount || 0), 0);
+      return { ...m, revenue: rev, expenses: exp, profit: rev - exp };
+    });
+  }, [payments, expenses]);
+
+  const maxTrend = Math.max(...monthlyTrend.flatMap((m) => [m.revenue, m.expenses]), 1000);
+
+  const retention = useMemo(() => {
+    const counts = { active: 0, expiring: 0, overdue: 0, frozen: 0 };
+    for (const m of members) {
+      const st = deriveMemberStatus(m, today);
+      counts[st] = (counts[st] || 0) + 1;
+    }
+    const total = Math.max(members.length, 1);
+    const retained = counts.active + counts.expiring + counts.frozen;
+    const rate = Math.round((retained / total) * 100);
+    const churn = Math.round((counts.overdue / total) * 100);
+    return { counts, rate, churn };
+  }, [members, today]);
+
+  const methodBreakdown = useMemo(() => {
+    const map = {};
+    for (const p of payments) {
+      const k = String(p.method || 'upi').toUpperCase();
+      map[k] = (map[k] || 0) + Number(p.totalAmount || 0);
+    }
+    const total = Math.max(Object.values(map).reduce((a, b) => a + b, 0), 1);
+    return Object.entries(map)
+      .sort((a, b) => b[1] - a[1])
+      .map(([method, amount]) => ({ method, amount, pct: Math.round((amount / total) * 100) }));
+  }, [payments]);
+
+  const planPopularity = useMemo(() => {
+    return plans
+      .map((pl) => {
+        const count = members.filter((m) => m.planId === pl.id || m.planName === pl.name).length;
+        const revenue = payments
+          .filter((p) => p.planId === pl.id || p.planName === pl.name)
+          .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+        return { ...pl, count, revenue };
+      })
+      .sort((a, b) => b.revenue - a.revenue);
+  }, [plans, members, payments]);
+
+  const leadSources = useMemo(() => {
+    const map = {};
+    for (const l of leads) {
+      const k = String(l.source || 'walk-in');
+      if (!map[k]) map[k] = { source: k, total: 0, converted: 0 };
+      map[k].total += 1;
+      if (l.stage === 'converted') map[k].converted += 1;
+    }
+    return Object.values(map).sort((a, b) => b.total - a.total);
+  }, [leads]);
+
+  const totals = useMemo(() => {
+    const revenue = payments.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const expense = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+    const gst = payments.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
+    const payroll = trainers.reduce((s, t) => s + Number(t.salary || 0) + Number(t.ptClients || 0) * 1500, 0);
+    return { revenue, expense, gst, payroll, profit: revenue - expense };
+  }, [payments, expenses, trainers]);
+
+  const exportExecutiveCsv = () => {
+    exportToCsv(
+      'ironpulse-monthly-report.csv',
+      monthlyTrend.map((m) => ({
+        Month: m.label + ' ' + m.key.slice(0, 4),
+        Revenue_INR: m.revenue,
+        Expenses_INR: m.expenses,
+        Profit_INR: m.profit
+      }))
+    );
+  };
+
+  return (
+    <>
+      <div className="panel no-print" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="avatar-circle" style={{ borderRadius: 12, background: 'var(--brand-soft)', color: 'var(--brand)' }}>
+            <BarChart3 size={22} aria-hidden="true" />
+          </div>
+          <div>
+            <h2 className="panel-title">Executive Reports &amp; Analytics</h2>
+            <p className="panel-sub">{gym?.name || 'IronPulse'} — Monthly P&amp;L, retention rate, payment modes aur lead conversion</p>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-sm" onClick={exportExecutiveCsv}>
+            <Download size={14} aria-hidden="true" /> Export Monthly CSV
+          </button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
+            <Printer size={14} aria-hidden="true" /> Print Executive PDF
+          </button>
+        </div>
+      </div>
+
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <div className="kpi-top"><span>Retention Rate</span><Users size={17} color="var(--ok)" aria-hidden="true" /></div>
+          <div className="kpi-value text-ok">{retention.rate}%</div>
+          <div className="kpi-meta">Churn / Overdue: <strong>{retention.churn}%</strong></div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-top"><span>Gross Revenue (GST)</span><IndianRupee size={17} color="var(--ok)" aria-hidden="true" /></div>
+          <div className="kpi-value">{formatINR(totals.revenue)}</div>
+          <div className="kpi-meta">GST Portion: {formatINR(totals.gst)}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-top"><span>Net Profit</span><TrendingUp size={17} color="var(--brand)" aria-hidden="true" /></div>
+          <div className={`kpi-value ${totals.profit >= 0 ? 'text-ok' : 'text-danger'}`}>{formatINR(totals.profit)}</div>
+          <div className="kpi-meta">Expenses: {formatINR(totals.expense)}</div>
+        </div>
+        <div className="kpi-card">
+          <div className="kpi-top"><span>Trainer Payroll Est.</span><IndianRupee size={17} color="var(--info)" aria-hidden="true" /></div>
+          <div className="kpi-value">{formatINR(totals.payroll)}</div>
+          <div className="kpi-meta">{trainers.length} coaches • {attendance.length} visits logged</div>
+        </div>
+      </div>
+
+      <div className="grid-aside">
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">6-Month Revenue vs Expenses</h2>
+              <p className="panel-sub">Green: Revenue • Amber: Expenses</p>
+            </div>
+          </div>
+          <div className="trend-grid" role="img" aria-label="Six month revenue and expense comparison chart">
+            {monthlyTrend.map((m) => {
+              const revH = Math.max(m.revenue ? 12 : 4, Math.round((m.revenue / maxTrend) * 100));
+              const expH = Math.max(m.expenses ? 12 : 4, Math.round((m.expenses / maxTrend) * 100));
+              return (
+                <div key={m.key} className="trend-col">
+                  <div className="trend-pair">
+                    <div className="trend-bar" title={`Revenue: ${formatINR(m.revenue)}`} style={{ blockSize: `${revH}%`, background: 'var(--ok)' }} />
+                    <div className="trend-bar" title={`Expenses: ${formatINR(m.expenses)}`} style={{ blockSize: `${expH}%`, background: 'var(--warn)' }} />
+                  </div>
+                  <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>{m.label}</span>
+                  <span className="field-hint tabular">{formatINR(m.revenue)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 12 }}>Payment Mode Share</h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {methodBreakdown.map((item) => (
+              <div key={item.method}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.86rem', marginBlockEnd: 4 }}>
+                  <strong>{item.method}</strong>
+                  <span className="tabular">{formatINR(item.amount)} ({item.pct}%)</span>
+                </div>
+                <div className="bar-meter ok">
+                  <span style={{ inlineSize: `${item.pct}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <hr className="divider" />
+
+          <h2 className="panel-title" style={{ marginBlockEnd: 10 }}>Lead Source Conversion</h2>
+          <ul className="alert-list">
+            {leadSources.map((s) => (
+              <li key={s.source} className="alert-item" style={{ padding: '8px 10px' }}>
+                <strong style={{ textTransform: 'capitalize' }}>{s.source}</strong>
+                <span className="tabular">{s.converted}/{s.total} converted ({s.total ? Math.round((s.converted / s.total) * 100) : 0}%)</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 12 }}>Plan Popularity &amp; Revenue</h2>
+          <div tabIndex={0} role="region" aria-label="Plan revenue table" className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Plan</th>
+                  <th scope="col">Members</th>
+                  <th scope="col">Revenue</th>
+                </tr>
+              </thead>
+              <tbody>
+                {planPopularity.map((p) => (
+                  <tr key={p.id}>
+                    <th scope="row">{p.name}</th>
+                    <td data-label="Members" className="tabular">{p.count}</td>
+                    <td data-label="Revenue" className="tabular"><strong>{formatINR(p.revenue)}</strong></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 12 }}>Trainer Payout Report</h2>
+          <div tabIndex={0} role="region" aria-label="Trainer payout report" className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Trainer</th>
+                  <th scope="col">Salary</th>
+                  <th scope="col">PT Clients</th>
+                  <th scope="col">Est. Payout</th>
+                </tr>
+              </thead>
+              <tbody>
+                {trainers.map((t) => {
+                  const est = Number(t.salary || 0) + Number(t.ptClients || 0) * 1500;
+                  return (
+                    <tr key={t.id}>
+                      <th scope="row">{t.name}</th>
+                      <td data-label="Salary" className="tabular">{formatINR(t.salary)}</td>
+                      <td data-label="PT Clients" className="tabular">{t.ptClients || 0} ({t.commissionPct}%)</td>
+                      <td data-label="Est. Payout" className="tabular text-ok"><strong>{formatINR(est)}</strong></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}

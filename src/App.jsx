@@ -1,0 +1,946 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch
+} from 'firebase/firestore';
+import {
+  BarChart3,
+  Bot,
+  Briefcase,
+  Database,
+  Dumbbell,
+  ExternalLink,
+  LayoutDashboard,
+  LogIn,
+  Menu,
+  Moon,
+  QrCode,
+  ReceiptIndianRupee,
+  Settings,
+  Sun,
+  Users,
+  X
+} from 'lucide-react';
+import {
+  OperationType,
+  auth,
+  db,
+  getAuthHeaderToken,
+  getStandaloneUrl,
+  handleFirestoreError,
+  isEmbeddedPreview,
+  signInWithGoogle,
+  signOutUser
+} from './firebase.js';
+import {
+  addDaysISO,
+  decodePortalPayload,
+  deriveMemberStatus,
+  evaluateAutomations,
+  todayISO
+} from './lib/automation.js';
+import { buildSeedData } from './lib/seedData.js';
+import DashboardView from './components/DashboardView.jsx';
+import MembersView from './components/MembersView.jsx';
+import AttendanceView from './components/AttendanceView.jsx';
+import BillingView from './components/BillingView.jsx';
+import AutomationsView from './components/AutomationsView.jsx';
+import FitnessView from './components/FitnessView.jsx';
+import OperationsView from './components/OperationsView.jsx';
+import ReportsView from './components/ReportsView.jsx';
+import MemberPortalView from './components/MemberPortalView.jsx';
+import SettingsView from './components/SettingsView.jsx';
+
+const NAV_GROUPS = [
+  {
+    label: 'Rozmarra Ops',
+    items: [
+      { id: 'dashboard', label: 'Dashboard', sub: 'Overview, alerts aur quick actions', icon: LayoutDashboard },
+      { id: 'members', label: 'Members & Leads', sub: 'Directory, CRM aur digital QR pass', icon: Users },
+      { id: 'attendance', label: 'QR Attendance', sub: 'Smart camera/gate check-in aur streaks', icon: QrCode }
+    ]
+  },
+  {
+    label: 'Growth & Automation',
+    items: [
+      { id: 'automations', label: 'Automation & Broadcast', sub: 'WhatsApp rules, campaigns & outbox', icon: Bot },
+      { id: 'billing', label: 'Plans & GST Billing', sub: 'UPI QR invoices, payments aur kharch', icon: ReceiptIndianRupee },
+      { id: 'reports', label: 'Reports & Analytics', sub: '6-month P&L, churn & trainer payout', icon: BarChart3 },
+      { id: 'fitness', label: 'Workouts & Diet', sub: 'Plans, progress, BMI & timer', icon: Dumbbell },
+      { id: 'operations', label: 'Trainers & Store', sub: 'Staff, classes, machines & POS', icon: Briefcase }
+    ]
+  },
+  {
+    label: 'System',
+    items: [{ id: 'settings', label: 'Settings', sub: 'Gym profile, UPI, GST aur theme', icon: Settings }]
+  }
+];
+
+const FLAT_NAV = NAV_GROUPS.flatMap((g) => g.items);
+
+const COLLECTION_NAMES = [
+  'plans',
+  'members',
+  'attendance',
+  'payments',
+  'expenses',
+  'leads',
+  'trainers',
+  'classes',
+  'equipment',
+  'products',
+  'workouts',
+  'diets',
+  'progress',
+  'automations',
+  'automationLogs'
+];
+
+export default function App() {
+  const [page, setPage] = useState('dashboard');
+  const [portalSnapshot, setPortalSnapshot] = useState(() => {
+    try {
+      const token = new URLSearchParams(window.location.search).get('portal');
+      return token ? decodePortalPayload(token) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authFallbackUrl, setAuthFallbackUrl] = useState('');
+  const [authHint, setAuthHint] = useState('');
+  const [serverDigest, setServerDigest] = useState(null);
+  const [seeding, setSeeding] = useState(false);
+  const [toasts, setToasts] = useState([]);
+
+  // Color scheme state mapped directly to <meta name="color-scheme">
+  const [colorScheme, setColorScheme] = useState(() => {
+    try {
+      const saved = localStorage.getItem('color-scheme');
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'light dark';
+  });
+
+  // Read-only preview dataset for unauthenticated visitors
+  const previewSeed = useMemo(() => buildSeedData(), []);
+
+  // Cloud state (populated strictly from Firestore when signed in)
+  const [cloudGym, setCloudGym] = useState(null);
+  const [cloudCollections, setCloudCollections] = useState(() =>
+    Object.fromEntries(COLLECTION_NAMES.map((name) => [name, []]))
+  );
+
+  const drawerRef = useRef(null);
+
+  const toast = useCallback((text, type = 'ok') => {
+    const id = Date.now() + Math.random();
+    setToasts((prev) => [...prev.slice(-3), { id, text, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3600);
+  }, []);
+
+  const applyColorScheme = useCallback((mode) => {
+    setColorScheme(mode);
+    const meta = document.querySelector('meta[name="color-scheme"]');
+    if (meta) meta.content = mode;
+    try {
+      if (mode === 'light dark') localStorage.removeItem('color-scheme');
+      else localStorage.setItem('color-scheme', mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const toggleQuickTheme = () => {
+    const sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const currentlyDark = colorScheme === 'dark' || (colorScheme === 'light dark' && sysDark);
+    const target = currentlyDark ? 'light' : 'dark';
+    const matchesSys = (target === 'dark') === sysDark;
+    applyColorScheme(matchesSys ? 'light dark' : target);
+  };
+
+  // Auth listener + owner-scoped Firestore realtime subscriptions
+  useEffect(() => {
+    let unsubs = [];
+
+    const clearSubs = () => {
+      unsubs.forEach((u) => {
+        try {
+          u();
+        } catch {
+          // Ignore unsubscribe errors
+        }
+      });
+      unsubs = [];
+    };
+
+    const stopAuth = onAuthStateChanged(auth, (currentUser) => {
+      clearSubs();
+      setUser(currentUser);
+      setAuthReady(true);
+      setServerDigest(null);
+
+      if (!currentUser) {
+        setCloudGym(null);
+        setCloudCollections(Object.fromEntries(COLLECTION_NAMES.map((name) => [name, []])));
+        return;
+      }
+
+      setAuthHint('');
+      setAuthFallbackUrl('');
+
+      const gymUnsub = onSnapshot(
+        doc(db, 'gyms', currentUser.uid),
+        (snap) => {
+          setCloudGym(snap.exists() ? { id: snap.id, ...snap.data() } : null);
+        },
+        (err) => {
+          console.error('Gym profile snapshot error:', err);
+          handleFirestoreError(err, OperationType.GET, `gyms/${currentUser.uid}`);
+        }
+      );
+      unsubs.push(gymUnsub);
+
+      for (const colName of COLLECTION_NAMES) {
+        const q = query(collection(db, colName), where('ownerId', '==', currentUser.uid));
+        const unsub = onSnapshot(
+          q,
+          (snap) => {
+            const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+            setCloudCollections((prev) => ({ ...prev, [colName]: rows }));
+          },
+          (err) => {
+            console.error(`Snapshot error on ${colName}:`, err);
+            handleFirestoreError(err, OperationType.LIST, colName);
+          }
+        );
+        unsubs.push(unsub);
+      }
+    });
+
+    return () => {
+      stopAuth();
+      clearSubs();
+    };
+  }, []);
+
+  // Update document title on view switch
+  useEffect(() => {
+    const active = FLAT_NAV.find((n) => n.id === page);
+    document.title = `${active?.label || 'Dashboard'} | IronPulse OS`;
+  }, [page]);
+
+  const activeGym = user ? cloudGym || previewSeed.gym : previewSeed.gym;
+  const activeData = user ? cloudCollections : previewSeed;
+  const hasCloudData =
+    Boolean(user) &&
+    (Boolean(cloudGym) ||
+      cloudCollections.members.length > 0 ||
+      cloudCollections.plans.length > 0 ||
+      cloudCollections.automations.length > 0);
+
+  const handleSignIn = useCallback(async () => {
+    setAuthHint('');
+    if (isEmbeddedPreview()) {
+      setAuthFallbackUrl(getStandaloneUrl());
+      setAuthHint('Embedded preview mein popup block ho sakta hai — sign-in ke liye naye tab mein kholein.');
+    }
+    try {
+      const signedIn = await signInWithGoogle();
+      if (signedIn) {
+        toast(`Swagat hai, ${signedIn.displayName || signedIn.email}!`, 'ok');
+      }
+      return signedIn;
+    } catch (err) {
+      const code = err?.code || '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setAuthFallbackUrl(getStandaloneUrl());
+        setAuthHint('Google Sign-In popup blocked ya cancel hua. Niche diye link se direct browser tab mein open karein.');
+      } else {
+        toast('Sign-In complete nahi hua. Kripya dubara koshish karein.', 'err');
+      }
+      return null;
+    }
+  }, [toast]);
+
+  const requireAuth = useCallback(async () => {
+    if (auth.currentUser) return auth.currentUser;
+    toast('Save karne ke liye pehle Google se Sign In karein.', 'ok');
+    return handleSignIn();
+  }, [handleSignIn, toast]);
+
+  const loadDemoData = useCallback(async () => {
+    const u = await requireAuth();
+    if (!u) return false;
+    setSeeding(true);
+    try {
+      const seed = buildSeedData();
+      const batch = writeBatch(db);
+      let writeCount = 0;
+
+      if (!cloudGym) {
+        batch.set(doc(db, 'gyms', u.uid), { ...seed.gym, ownerId: u.uid });
+        writeCount += 1;
+      }
+
+      const prefix = u.uid.slice(0, 8);
+      for (const colName of COLLECTION_NAMES) {
+        const existingIds = new Set((cloudCollections[colName] || []).map((d) => d.id));
+        const items = seed[colName] || [];
+        for (const item of items) {
+          const { id, ...rest } = item;
+          const docId = `${prefix}-${id}`;
+          if (existingIds.has(docId)) continue;
+          batch.set(doc(db, colName, docId), { ...rest, ownerId: u.uid });
+          writeCount += 1;
+        }
+      }
+      if (!writeCount) {
+        toast('Demo gym data pehle se load hai!', 'ok');
+        return true;
+      }
+      await batch.commit();
+      toast('Demo gym data (members, plans, automations, GST bills) load ho gaya!', 'ok');
+      return true;
+    } catch (err) {
+      toast('Demo data save karne mein error aaya.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'batch-seed');
+      return false;
+    } finally {
+      setSeeding(false);
+    }
+  }, [requireAuth, toast, cloudGym, cloudCollections]);
+
+  // Generic Firestore CRUD helpers
+  const saveDoc = useCallback(
+    async (colName, payload, docId, successMsg) => {
+      const u = await requireAuth();
+      if (!u) return false;
+      try {
+        if (docId && !docId.startsWith('preview-')) {
+          await updateDoc(doc(db, colName, docId), { ...payload, ownerId: u.uid });
+        } else {
+          await addDoc(collection(db, colName), { ...payload, ownerId: u.uid });
+        }
+        if (successMsg) toast(successMsg, 'ok');
+        return true;
+      } catch (err) {
+        toast('Record save nahi ho saka. Dubara try karein.', 'err');
+        handleFirestoreError(err, OperationType.WRITE, colName);
+        return false;
+      }
+    },
+    [requireAuth, toast]
+  );
+
+  const removeDoc = useCallback(
+    async (colName, item, label) => {
+      const u = await requireAuth();
+      if (!u) return false;
+      if (!window.confirm(`Kya aap "${label}" delete karna chahte hain?`)) return false;
+      try {
+        await deleteDoc(doc(db, colName, item.id));
+        toast(`${label} delete ho gaya.`, 'ok');
+        return true;
+      } catch (err) {
+        toast('Delete nahi ho saka.', 'err');
+        handleFirestoreError(err, OperationType.DELETE, `${colName}/${item.id}`);
+        return false;
+      }
+    },
+    [requireAuth, toast]
+  );
+
+  // Domain handlers
+  const handleRecordCheckIn = async (member, method = 'qr') => {
+    const u = await requireAuth();
+    if (!u) return null;
+    const today = todayISO();
+    const status = deriveMemberStatus(member, today);
+    let gateResult = 'allowed';
+    let note = 'Check-in verified — gate open';
+    if (status === 'frozen') {
+      gateResult = 'blocked_frozen';
+      note = 'Plan paused/frozen hai — front desk par resume karein.';
+    } else if (status === 'overdue') {
+      gateResult = 'blocked_expired';
+      note = `Membership expired hai. Renewal/Due clear karein.`;
+    }
+
+    const nowIso = new Date().toISOString();
+    const attPayload = {
+      ownerId: u.uid,
+      memberId: member.id,
+      memberCode: member.code || 'IP',
+      memberName: member.name,
+      checkInAt: nowIso,
+      checkOutAt: '',
+      dateKey: today,
+      hour: new Date().getHours(),
+      method,
+      gateResult,
+      note
+    };
+    try {
+      await addDoc(collection(db, 'attendance'), attPayload);
+      if (gateResult === 'allowed') {
+        await updateDoc(doc(db, 'members', member.id), {
+          lastCheckIn: nowIso,
+          streak: Number(member.streak || 0) + 1,
+          totalVisits: Number(member.totalVisits || 0) + 1,
+          updatedAt: nowIso
+        });
+      }
+      toast(gateResult === 'allowed' ? `${member.name} check-in success!` : `${member.name} gate blocked!`, gateResult === 'allowed' ? 'ok' : 'err');
+      return attPayload;
+    } catch (err) {
+      toast('Attendance record save nahi ho saka.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'attendance');
+      return null;
+    }
+  };
+
+  const handleRecordCheckOut = async (att) => {
+    await saveDoc('attendance', { checkOutAt: new Date().toISOString() }, att.id, `${att.memberName} checked out.`);
+  };
+
+  const handleSavePayment = async (payPayload, member, plan, extendMembership) => {
+    const u = await requireAuth();
+    if (!u) return false;
+    try {
+      await addDoc(collection(db, 'payments'), { ...payPayload, ownerId: u.uid });
+      if (extendMembership && member && plan) {
+        const baseDate = member.expiryDate && member.expiryDate > todayISO() ? member.expiryDate : todayISO();
+        const nextExp = addDaysISO(baseDate, plan.durationDays || 30);
+        await updateDoc(doc(db, 'members', member.id), {
+          planId: plan.id,
+          planName: plan.name,
+          expiryDate: nextExp,
+          dueAmount: 0,
+          paidAmount: Number(member.paidAmount || 0) + Number(payPayload.baseAmount || 0),
+          status: 'active',
+          updatedAt: new Date().toISOString()
+        });
+      }
+      toast(`Invoice ${payPayload.invoiceNo} save ho gaya!`, 'ok');
+      return true;
+    } catch (err) {
+      toast('Payment save nahi ho saka.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'payments');
+      return false;
+    }
+  };
+
+  const handleRunAutomations = async () => {
+    const u = await requireAuth();
+    if (!u) return;
+    const { generatedLogs, membersToFreeze } = evaluateAutomations({
+      gym: activeGym,
+      members: activeData.members,
+      leads: activeData.leads,
+      products: activeData.products,
+      equipment: activeData.equipment,
+      trainers: activeData.trainers,
+      rules: activeData.automations,
+      existingLogs: activeData.automationLogs
+    });
+
+    if (!generatedLogs.length && !membersToFreeze.length) {
+      toast('Scan complete: Aaj koi naya pending automation trigger nahi mila.', 'ok');
+      return;
+    }
+
+    try {
+      const batch = writeBatch(db);
+      for (const log of generatedLogs) {
+        batch.set(doc(collection(db, 'automationLogs')), { ...log, ownerId: u.uid });
+      }
+      for (const memberId of membersToFreeze) {
+        batch.update(doc(db, 'members', memberId), { status: 'frozen', updatedAt: new Date().toISOString() });
+      }
+      const touchedRules = new Set(generatedLogs.map((l) => l.ruleId));
+      const nowIso = new Date().toISOString();
+      for (const r of activeData.automations) {
+        if (touchedRules.has(r.id)) {
+          batch.update(doc(db, 'automations', r.id), {
+            runCount: Number(r.runCount || 0) + 1,
+            lastRunAt: nowIso
+          });
+        }
+      }
+      await batch.commit();
+      toast(`Automation run: ${generatedLogs.length} messages queue, ${membersToFreeze.length} auto-freeze.`, 'ok');
+      setPage('automations');
+    } catch (err) {
+      toast('Automation run fail ho gaya.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'automationLogs');
+    }
+  };
+
+  const handleFetchServerDigest = async () => {
+    try {
+      const token = await getAuthHeaderToken();
+      if (!token) {
+        toast('Pehle Google se Sign In karein.', 'err');
+        return;
+      }
+      const res = await fetch('/api/automation/digest', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error('Digest API error');
+      const data = await res.json();
+      setServerDigest(data);
+      toast('Cloud automation digest refresh ho gaya!', 'ok');
+    } catch {
+      toast('Digest refresh abhi available nahi hai.', 'err');
+    }
+  };
+
+  const handleConvertLead = async (lead) => {
+    const u = await requireAuth();
+    if (!u) return;
+    const plan = activeData.plans[0];
+    const today = todayISO();
+    try {
+      await addDoc(collection(db, 'members'), {
+        ownerId: u.uid,
+        code: `IP-${1010 + activeData.members.length}`,
+        name: lead.name,
+        phone: lead.phone,
+        email: '',
+        gender: 'male',
+        dob: '',
+        goal: lead.interest || 'Fitness',
+        planId: plan?.id || '',
+        planName: plan?.name || 'Monthly Strength',
+        trainerId: '',
+        trainerName: '',
+        locker: '',
+        startDate: today,
+        expiryDate: addDaysISO(today, plan?.durationDays || 30),
+        feeAmount: Number(plan?.price || 2200),
+        paidAmount: Number(plan?.price || 2200),
+        dueAmount: 0,
+        status: 'active',
+        emergencyContact: '',
+        medicalNotes: `Converted from ${lead.source}`,
+        lastCheckIn: '',
+        streak: 0,
+        totalVisits: 0,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+      await updateDoc(doc(db, 'leads', lead.id), { stage: 'converted' });
+      toast(`${lead.name} ab active Member ban gaye!`, 'ok');
+    } catch (err) {
+      toast('Lead convert nahi ho saka.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'members');
+    }
+  };
+
+  const handleQueueCampaign = async (logs = []) => {
+    const u = await requireAuth();
+    if (!u || !logs.length) return false;
+    try {
+      const batch = writeBatch(db);
+      for (const log of logs.slice(0, 100)) {
+        batch.set(doc(collection(db, 'automationLogs')), {
+          ...log,
+          status: 'queued',
+          sentAt: '',
+          ownerId: u.uid
+        });
+      }
+      await batch.commit();
+      toast(`${Math.min(logs.length, 100)} WhatsApp campaign messages outbox mein queue ho gaye!`, 'ok');
+      return true;
+    } catch (err) {
+      toast('Campaign queue save nahi ho saka.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'automationLogs');
+      return false;
+    }
+  };
+
+  const navigate = (nextPage) => {
+    setPage(nextPage);
+    if (drawerRef.current?.open) drawerRef.current.close();
+  };
+
+  if (portalSnapshot) {
+    return (
+      <>
+        <MemberPortalView
+          snapshot={portalSnapshot}
+          onToast={toast}
+          onExit={() => {
+            setPortalSnapshot(null);
+            if (window.location.search.includes('portal=')) {
+              const cleanUrl = window.location.pathname;
+              window.history.replaceState({}, '', cleanUrl);
+            }
+          }}
+        />
+        <div className="toast-region" aria-live="polite" aria-atomic="true">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>{t.text}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  const queuedCount = activeData.automationLogs.filter((l) => l.status === 'queued').length;
+  const activeNav = FLAT_NAV.find((n) => n.id === page) || FLAT_NAV[0];
+
+  const renderSidebarInner = (isDrawer = false) => (
+    <>
+      <div className="sidebar-brand">
+        <img src="/images/ironpulse-logo.jpg" alt="IronPulse OS logo" />
+        <div style={{ minInlineSize: 0, flex: 1 }}>
+          <div className="brand-name">IRONPULSE</div>
+          <div className="brand-sub">Gym Automation OS</div>
+        </div>
+        {isDrawer ? (
+          <button type="button" className="icon-btn" onClick={() => drawerRef.current?.close()} aria-label="Menu band karein" style={{ background: 'transparent', borderColor: 'rgba(255,255,255,0.2)', color: '#fff' }}>
+            <X size={18} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+
+      <nav className="nav-scroll" aria-label={isDrawer ? 'Mobile navigation' : 'Primary'}>
+        {NAV_GROUPS.map((group) => (
+          <div key={group.label}>
+            <p className="nav-group-title">{group.label}</p>
+            <ul className="nav-list">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      className="nav-item-btn"
+                      aria-current={page === item.id ? 'page' : undefined}
+                      onClick={() => navigate(item.id)}
+                    >
+                      <Icon size={18} aria-hidden="true" />
+                      <span>{item.label}</span>
+                      {item.id === 'automations' && queuedCount > 0 ? (
+                        <span className="nav-badge">{queuedCount}</span>
+                      ) : null}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))}
+      </nav>
+
+      <div className="sidebar-footer">
+        {user ? (
+          <div className="sidebar-user">
+            <div className="avatar-circle">
+              {user.photoURL ? <img src={user.photoURL} alt={user.displayName || 'Owner'} /> : (user.displayName || 'O')[0]}
+            </div>
+            <div style={{ minInlineSize: 0 }}>
+              <div style={{ color: '#fff', fontWeight: 700, fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {user.displayName || 'Gym Owner'}
+              </div>
+              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Cloud Sync Active</div>
+            </div>
+          </div>
+        ) : (
+          <button type="button" className="btn btn-primary" style={{ inlineSize: '100%' }} onClick={handleSignIn}>
+            <LogIn size={15} aria-hidden="true" /> Sign in with Google
+          </button>
+        )}
+      </div>
+    </>
+  );
+
+  return (
+    <div className="app-shell">
+      <a href="#main-heading" className="skip-link visually-hidden">Seedha main content par jayein</a>
+
+      <aside className="sidebar">{renderSidebarInner(false)}</aside>
+
+      <dialog ref={drawerRef} className="nav-drawer" aria-label="Navigation menu" onClick={(e) => { if (e.target === drawerRef.current) drawerRef.current.close(); }}>
+        <div className="drawer-sheet">{renderSidebarInner(true)}</div>
+      </dialog>
+
+      <div className="main-area">
+        <header className="topbar">
+          <button
+            type="button"
+            className="menu-trigger"
+            onClick={() => drawerRef.current?.showModal()}
+            aria-label="Menu kholein"
+          >
+            <Menu size={20} aria-hidden="true" />
+          </button>
+          <div className="topbar-title-wrap">
+            <h1 id="main-heading" tabIndex={-1} className="topbar-title">{activeNav.label}</h1>
+            <p className="topbar-sub">{activeNav.sub}</p>
+          </div>
+          <div className="topbar-actions">
+            <button type="button" className="icon-btn" onClick={toggleQuickTheme} aria-label="Light ya Dark theme badlein" title="Theme Toggle">
+              {colorScheme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+            </button>
+            {user ? (
+              <button type="button" className="btn btn-sm hide-mobile" onClick={() => navigate('settings')}>
+                {user.displayName?.split(' ')[0] || 'Account'}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleSignIn}>
+                <LogIn size={15} aria-hidden="true" />
+                <span>Sign In</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="page-content">
+          {authReady && !user ? (
+            <div className="preview-banner no-print">
+              <span>
+                <strong>Preview Mode:</strong> Demo gym data dekh rahe hain. Apna gym save &amp; automate karne ke liye Google se Sign In karein.
+              </span>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleSignIn}>
+                <LogIn size={14} aria-hidden="true" /> Sign in with Google
+              </button>
+            </div>
+          ) : null}
+
+          {authReady && user && !hasCloudData ? (
+            <div className="preview-banner no-print">
+              <span>
+                <strong>Naya Gym Account Ready!</strong> Shuruat karne ke liye sample Indian gym data load karein ya khud naya member add karein.
+              </span>
+              <button type="button" className="btn btn-primary btn-sm" disabled={seeding} onClick={loadDemoData}>
+                <Database size={14} aria-hidden="true" /> {seeding ? 'Loading...' : 'Demo Gym Data Load Karein'}
+              </button>
+            </div>
+          ) : null}
+
+          {authFallbackUrl ? (
+            <div className="auth-banner no-print" role="alert">
+              <span>{authHint}</span>
+              <a className="btn btn-sm btn-primary" href={authFallbackUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLink size={14} aria-hidden="true" /> Open in Browser to Sign In
+              </a>
+            </div>
+          ) : null}
+
+          {page === 'dashboard' ? (
+            <DashboardView
+              gym={activeGym}
+              members={activeData.members}
+              attendance={activeData.attendance}
+              payments={activeData.payments}
+              expenses={activeData.expenses}
+              leads={activeData.leads}
+              products={activeData.products}
+              equipment={activeData.equipment}
+              automations={activeData.automations}
+              automationLogs={activeData.automationLogs}
+              onNavigate={navigate}
+              onRunAutomations={handleRunAutomations}
+              onQuickCheckIn={async (code) => {
+                const m = activeData.members.find((x) => x.code === code) || activeData.members[0];
+                if (m) await handleRecordCheckIn(m, 'qr');
+              }}
+              onFetchServerDigest={handleFetchServerDigest}
+              serverDigest={serverDigest}
+              isSignedIn={Boolean(user)}
+            />
+          ) : null}
+
+          {page === 'members' ? (
+            <MembersView
+              gym={activeGym}
+              members={activeData.members}
+              plans={activeData.plans}
+              trainers={activeData.trainers}
+              leads={activeData.leads}
+              workouts={activeData.workouts}
+              diets={activeData.diets}
+              onSaveMember={(payload, id) => saveDoc('members', payload, id, id ? 'Member update ho gaya!' : 'Naya member add ho gaya!')}
+              onDeleteMember={(m) => removeDoc('members', m, m.name)}
+              onToggleFreezeMember={(m) =>
+                saveDoc(
+                  'members',
+                  {
+                    status: m.status === 'frozen' ? deriveMemberStatus({ expiryDate: m.expiryDate }) : 'frozen',
+                    updatedAt: new Date().toISOString()
+                  },
+                  m.id,
+                  m.status === 'frozen' ? `${m.name} resume ho gaye!` : `${m.name} freeze ho gaye.`
+                )
+              }
+              onSaveLead={(payload, id) => saveDoc('leads', payload, id, id ? 'Lead update ho gaya!' : 'Nayi lead save ho gayi!')}
+              onDeleteLead={(l) => removeDoc('leads', l, l.name)}
+              onConvertLead={handleConvertLead}
+              onOpenPortal={(snap) => setPortalSnapshot(snap)}
+            />
+          ) : null}
+
+          {page === 'attendance' ? (
+            <AttendanceView
+              members={activeData.members}
+              attendance={activeData.attendance}
+              onRecordCheckIn={handleRecordCheckIn}
+              onRecordCheckOut={handleRecordCheckOut}
+              onNavigate={navigate}
+            />
+          ) : null}
+
+          {page === 'billing' ? (
+            <BillingView
+              gym={activeGym}
+              members={activeData.members}
+              plans={activeData.plans}
+              payments={activeData.payments}
+              expenses={activeData.expenses}
+              onSavePayment={handleSavePayment}
+              onSavePlan={(p) => saveDoc('plans', p, null, 'Naya membership plan add ho gaya!')}
+              onDeletePlan={(p) => removeDoc('plans', p, p.name)}
+              onSaveExpense={(e) => saveDoc('expenses', e, null, 'Kharch save ho gaya!')}
+              onDeleteExpense={(e) => removeDoc('expenses', e, e.title)}
+            />
+          ) : null}
+
+          {page === 'reports' ? (
+            <ReportsView
+              gym={activeGym}
+              members={activeData.members}
+              plans={activeData.plans}
+              payments={activeData.payments}
+              expenses={activeData.expenses}
+              leads={activeData.leads}
+              trainers={activeData.trainers}
+              attendance={activeData.attendance}
+            />
+          ) : null}
+
+          {page === 'automations' ? (
+            <AutomationsView
+              gym={activeGym}
+              members={activeData.members}
+              leads={activeData.leads}
+              automations={activeData.automations}
+              automationLogs={activeData.automationLogs}
+              onRunAutomations={handleRunAutomations}
+              onToggleRule={(rule) =>
+                saveDoc('automations', { enabled: !rule.enabled }, rule.id, `${rule.name} ${rule.enabled ? 'band' : 'ON'} ho gaya!`)
+              }
+              onSaveRule={(payload, id) => saveDoc('automations', payload, id, id ? 'Rule update ho gaya!' : 'Naya automation rule save!')}
+              onDeleteRule={(r) => removeDoc('automations', r, r.name)}
+              onUpdateLogStatus={(log, status) =>
+                saveDoc('automationLogs', { status, sentAt: status === 'sent' ? new Date().toISOString() : '' }, log.id, 'Status update ho gaya!')
+              }
+              onQueueCampaign={handleQueueCampaign}
+              onToast={toast}
+            />
+          ) : null}
+
+          {page === 'fitness' ? (
+            <FitnessView
+              members={activeData.members}
+              workouts={activeData.workouts}
+              diets={activeData.diets}
+              progress={activeData.progress}
+              onSaveWorkout={(w) => saveDoc('workouts', w, null, 'Workout split save ho gaya!')}
+              onDeleteWorkout={(w) => removeDoc('workouts', w, w.name)}
+              onSaveDiet={(d) => saveDoc('diets', d, null, 'Diet plan save ho gaya!')}
+              onDeleteDiet={(d) => removeDoc('diets', d, d.name)}
+              onSaveProgress={(pr) => saveDoc('progress', pr, null, 'Measurement log save ho gaya!')}
+            />
+          ) : null}
+
+          {page === 'operations' ? (
+            <OperationsView
+              trainers={activeData.trainers}
+              classes={activeData.classes}
+              equipment={activeData.equipment}
+              products={activeData.products}
+              onSaveTrainer={(t) => saveDoc('trainers', t, null, 'Trainer add ho gaya!')}
+              onDeleteTrainer={(t) => removeDoc('trainers', t, t.name)}
+              onSaveClass={(c) => saveDoc('classes', c, null, 'Group class schedule ho gayi!')}
+              onUpdateClassBook={(c, delta) => {
+                const next = Math.max(0, Math.min(Number(c.capacity || 15), Number(c.bookedCount || 0) + delta));
+                return saveDoc('classes', { bookedCount: next, status: next >= Number(c.capacity || 15) ? 'full' : 'open' }, c.id, delta > 0 ? 'Slot book ho gaya!' : 'Booking cancel hui.');
+              }}
+              onSaveEquipment={(eq) => saveDoc('equipment', eq, null, 'Machine save ho gayi!')}
+              onUpdateEquipmentCondition={(eq, condition) =>
+                saveDoc('equipment', { condition }, eq.id, `${eq.name} status updated!`)
+              }
+              onSaveProduct={(p) => saveDoc('products', p, null, 'Product store mein add ho gaya!')}
+              onSellProduct={(p) =>
+                saveDoc(
+                  'products',
+                  { stock: Math.max(0, Number(p.stock) - 1), soldCount: Number(p.soldCount || 0) + 1 },
+                  p.id,
+                  `${p.name} bik gaya (−1 stock)!`
+                )
+              }
+            />
+          ) : null}
+
+          {page === 'settings' ? (
+            <SettingsView
+              gym={activeGym}
+              user={user}
+              hasCloudData={hasCloudData}
+              colorScheme={colorScheme}
+              onChangeColorScheme={applyColorScheme}
+              onSaveGym={async (payload) => {
+                const u = await requireAuth();
+                if (!u) return;
+                try {
+                  await setDoc(doc(db, 'gyms', u.uid), { ...payload, ownerId: u.uid }, { merge: true });
+                  toast('Gym profile save ho gayi!', 'ok');
+                } catch (err) {
+                  toast('Settings save nahi hui.', 'err');
+                  handleFirestoreError(err, OperationType.WRITE, `gyms/${u.uid}`);
+                }
+              }}
+              onLoadDemoData={loadDemoData}
+              onSignIn={handleSignIn}
+              onSignOut={async () => {
+                await signOutUser();
+                toast('Sign out ho gaye.', 'ok');
+              }}
+            />
+          ) : null}
+        </main>
+      </div>
+
+      <div className="toast-region" aria-live="polite" aria-atomic="true">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.type}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "GymProfile": {
+      "title": "Gym Profile",
+      "description": "Gym branch branding, GST, operating hours, and automation thresholds",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "whatsapp": { "type": "string", "maxLength": 30 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "gstin": { "type": "string", "maxLength": 30 },
+        "upiId": { "type": "string", "maxLength": 100 },
+        "upiPayeeName": { "type": "string", "maxLength": 120 },
+        "gstEnabled": { "type": "boolean" },
+        "gstRate": { "type": "number" },
+        "openTime": { "type": "string", "maxLength": 20 },
+        "closeTime": { "type": "string", "maxLength": 20 },
+        "graceDays": { "type": "number" },
+        "autoFreezeDays": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 10 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name"]
+    },
+    "Plan": {
+      "title": "Membership Plan",
+      "description": "Gym membership pricing tiers and durations",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 100 },
+        "durationDays": { "type": "number" },
+        "price": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "category": { "type": "string", "maxLength": 40 },
+        "perks": { "type": "string", "maxLength": 400 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "durationDays", "price"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Registered gym member record with plan, fee balance, and QR code",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 32 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "gender": { "type": "string", "maxLength": 20 },
+        "dob": { "type": "string", "maxLength": 20 },
+        "goal": { "type": "string", "maxLength": 120 },
+        "planId": { "type": "string", "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 100 },
+        "trainerId": { "type": "string", "maxLength": 128 },
+        "trainerName": { "type": "string", "maxLength": 120 },
+        "locker": { "type": "string", "maxLength": 30 },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "feeAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "status": { "type": "string", "maxLength": 24 },
+        "emergencyContact": { "type": "string", "maxLength": 120 },
+        "medicalNotes": { "type": "string", "maxLength": 500 },
+        "lastCheckIn": { "type": "string", "maxLength": 64 },
+        "streak": { "type": "number" },
+        "totalVisits": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "code", "name", "phone", "status"]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "QR, kiosk, and manual check-in/check-out records",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "memberCode": { "type": "string", "maxLength": 32 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "checkInAt": { "type": "string", "maxLength": 64 },
+        "checkOutAt": { "type": "string", "maxLength": 64 },
+        "dateKey": { "type": "string", "maxLength": 20 },
+        "hour": { "type": "number" },
+        "method": { "type": "string", "maxLength": 20 },
+        "gateResult": { "type": "string", "maxLength": 30 },
+        "note": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["ownerId", "memberId", "memberName", "checkInAt", "gateResult"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Fee payments and sequential GST invoice records",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "invoiceNo": { "type": "string", "maxLength": 40 },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "memberPhone": { "type": "string", "maxLength": 30 },
+        "planId": { "type": "string", "maxLength": 128 },
+        "planName": { "type": "string", "maxLength": 100 },
+        "baseAmount": { "type": "number" },
+        "discount": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "gstAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "method": { "type": "string", "maxLength": 24 },
+        "status": { "type": "string", "maxLength": 24 },
+        "paidDate": { "type": "string", "maxLength": 20 },
+        "reference": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "invoiceNo", "memberName", "totalAmount", "method", "status"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Gym operating expenses for net profit tracking",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 40 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 },
+        "method": { "type": "string", "maxLength": 24 },
+        "vendor": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "title", "category", "amount", "date"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "Walk-in and online inquiry pipeline with trial booking",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "source": { "type": "string", "maxLength": 40 },
+        "interest": { "type": "string", "maxLength": 120 },
+        "trialDate": { "type": "string", "maxLength": 20 },
+        "followUpDate": { "type": "string", "maxLength": 20 },
+        "stage": { "type": "string", "maxLength": 30 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "phone", "stage"]
+    },
+    "Trainer": {
+      "title": "Trainer",
+      "description": "Gym trainers and staff roster with salary and commission",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "specialty": { "type": "string", "maxLength": 120 },
+        "shift": { "type": "string", "maxLength": 80 },
+        "salary": { "type": "number" },
+        "commissionPct": { "type": "number" },
+        "ptClients": { "type": "number" },
+        "rating": { "type": "number" },
+        "status": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "specialty", "status"]
+    },
+    "GymClass": {
+      "title": "Group Class",
+      "description": "Scheduled group workout classes and slot bookings",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "trainerName": { "type": "string", "maxLength": 120 },
+        "daySchedule": { "type": "string", "maxLength": 80 },
+        "timeSlot": { "type": "string", "maxLength": 60 },
+        "room": { "type": "string", "maxLength": 60 },
+        "capacity": { "type": "number" },
+        "bookedCount": { "type": "number" },
+        "status": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "capacity", "status"]
+    },
+    "Equipment": {
+      "title": "Equipment",
+      "description": "Gym machine inventory and maintenance scheduling",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "zone": { "type": "string", "maxLength": 60 },
+        "quantity": { "type": "number" },
+        "condition": { "type": "string", "maxLength": 30 },
+        "lastServiceDate": { "type": "string", "maxLength": 20 },
+        "nextServiceDate": { "type": "string", "maxLength": 20 },
+        "vendor": { "type": "string", "maxLength": 120 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "zone", "condition"]
+    },
+    "Product": {
+      "title": "Supplement Product",
+      "description": "POS inventory for supplements, drinks, and gym gear",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 40 },
+        "price": { "type": "number" },
+        "costPrice": { "type": "number" },
+        "stock": { "type": "number" },
+        "minStock": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 30 },
+        "soldCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "price", "stock"]
+    },
+    "WorkoutPlan": {
+      "title": "Workout Plan",
+      "description": "Reusable exercise splits and assigned routines",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "goal": { "type": "string", "maxLength": 80 },
+        "level": { "type": "string", "maxLength": 30 },
+        "daysPerWeek": { "type": "number" },
+        "scheduleText": { "type": "string", "maxLength": 1500 },
+        "assignedTo": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "goal", "level"]
+    },
+    "DietPlan": {
+      "title": "Diet Plan",
+      "description": "Indian macro-balanced diet plans",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "maxLength": 30 },
+        "goal": { "type": "string", "maxLength": 80 },
+        "calories": { "type": "number" },
+        "proteinG": { "type": "number" },
+        "carbsG": { "type": "number" },
+        "fatsG": { "type": "number" },
+        "mealsText": { "type": "string", "maxLength": 1500 },
+        "assignedTo": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "type", "calories"]
+    },
+    "ProgressLog": {
+      "title": "Body Progress Log",
+      "description": "Member body weight, BMI, and measurement logs",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "memberName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "maxLength": 20 },
+        "weightKg": { "type": "number" },
+        "heightCm": { "type": "number" },
+        "bodyFatPct": { "type": "number" },
+        "chestIn": { "type": "number" },
+        "waistIn": { "type": "number" },
+        "armsIn": { "type": "number" },
+        "bmi": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "memberName", "date", "weightKg"]
+    },
+    "AutomationRule": {
+      "title": "Automation Rule",
+      "description": "If-this-then-that gym automation rule with message template",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 140 },
+        "triggerType": { "type": "string", "maxLength": 40 },
+        "daysThreshold": { "type": "number" },
+        "channel": { "type": "string", "maxLength": 24 },
+        "enabled": { "type": "boolean" },
+        "template": { "type": "string", "maxLength": 1000 },
+        "runCount": { "type": "number" },
+        "lastRunAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "name", "triggerType", "channel", "template"]
+    },
+    "AutomationLog": {
+      "title": "Automation Log",
+      "description": "Queued and executed automated notifications and actions",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "ruleId": { "type": "string", "maxLength": 128 },
+        "ruleName": { "type": "string", "maxLength": 140 },
+        "targetType": { "type": "string", "maxLength": 30 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "channel": { "type": "string", "maxLength": 24 },
+        "message": { "type": "string", "maxLength": 1200 },
+        "status": { "type": "string", "maxLength": 24 },
+        "triggeredAt": { "type": "string", "maxLength": 64 },
+        "sentAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["ownerId", "ruleName", "targetName", "channel", "message", "status"]
+    }
+  },
+  "firestore": {
+    "/gyms/{gymId}": { "schema": "GymProfile", "description": "Owner gym settings and automation thresholds" },
+    "/plans/{planId}": { "schema": "Plan", "description": "Membership plans" },
+    "/members/{memberId}": { "schema": "Member", "description": "Gym members" },
+    "/attendance/{attId}": { "schema": "Attendance", "description": "Daily check-ins and access logs" },
+    "/payments/{payId}": { "schema": "Payment", "description": "Payments and GST invoices" },
+    "/expenses/{expId}": { "schema": "Expense", "description": "Operating expenses" },
+    "/leads/{leadId}": { "schema": "Lead", "description": "Trial leads and inquiry pipeline" },
+    "/trainers/{trainerId}": { "schema": "Trainer", "description": "Trainers and staff" },
+    "/classes/{classId}": { "schema": "GymClass", "description": "Group classes" },
+    "/equipment/{eqId}": { "schema": "Equipment", "description": "Machine inventory and service tracker" },
+    "/products/{prodId}": { "schema": "Product", "description": "Supplement POS inventory" },
+    "/workouts/{workoutId}": { "schema": "WorkoutPlan", "description": "Workout splits" },
+    "/diets/{dietId}": { "schema": "DietPlan", "description": "Indian diet plans" },
+    "/progress/{progId}": { "schema": "ProgressLog", "description": "Body measurements and progress logs" },
+    "/automations/{ruleId}": { "schema": "AutomationRule", "description": "Automation engine rules" },
+    "/automationLogs/{logId}": { "schema": "AutomationLog", "description": "Triggered message outbox and action logs" }
+  }
+}

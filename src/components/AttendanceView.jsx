@@ -1,0 +1,411 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import jsQR from 'jsqr';
+import {
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  Download,
+  Flame,
+  LogOut,
+  QrCode,
+  ShieldAlert,
+  UserCheck
+} from 'lucide-react';
+import {
+  deriveMemberStatus,
+  exportToCsv,
+  formatDateShort,
+  formatINR,
+  formatTimeShort,
+  todayISO
+} from '../lib/automation.js';
+
+function playBeep(ok) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = ok ? 'sine' : 'square';
+    osc.frequency.value = ok ? 820 : 240;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (ok ? 0.14 : 0.3));
+  } catch {
+    // Ignore audio errors when autoplay is blocked
+  }
+}
+
+export default function AttendanceView({
+  members,
+  attendance,
+  onRecordCheckIn,
+  onRecordCheckOut,
+  onNavigate
+}) {
+  const [scanInput, setScanInput] = useState('');
+  const [lastResult, setLastResult] = useState(null);
+  const [dateFilter, setDateFilter] = useState(todayISO());
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+
+  const videoRef = useRef(null);
+  const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const rafRef = useRef(0);
+  const lastCodeRef = useRef({ code: '', ts: 0 });
+  const membersRef = useRef(members);
+
+  useEffect(() => {
+    membersRef.current = members;
+  }, [members]);
+
+  const today = todayISO();
+
+  const processQrCode = async (rawValue, method = 'qr') => {
+    const raw = String(rawValue || '').trim();
+    if (!raw) return;
+    const cleaned = raw.startsWith('IRONPULSE:') ? raw.split(':')[1] : raw;
+    const q = cleaned.toLowerCase();
+    const match = membersRef.current.find(
+      (m) =>
+        String(m.code || '').toLowerCase() === q ||
+        String(m.phone || '').includes(cleaned) ||
+        String(m.name || '').toLowerCase().includes(q)
+    );
+    if (!match) {
+      playBeep(false);
+      setLastResult({
+        ok: false,
+        title: 'Member Nahi Mila',
+        detail: `"${raw}" ke liye koi active ID ya phone match nahi hua.`
+      });
+      return;
+    }
+    const res = await onRecordCheckIn(match, method);
+    if (res) {
+      playBeep(res.gateResult === 'allowed');
+      setLastResult({
+        ok: res.gateResult === 'allowed',
+        member: match,
+        gateResult: res.gateResult,
+        title:
+          res.gateResult === 'allowed'
+            ? `Gate Open — Welcome ${match.name}!`
+            : res.gateResult === 'blocked_frozen'
+              ? `Gate Blocked — Plan Frozen (${match.name})`
+              : `Gate Blocked — Membership Expired (${match.name})`,
+        detail: res.note
+      });
+    }
+  };
+
+  const stopCamera = () => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    rafRef.current = 0;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setCameraActive(false);
+  };
+
+  useEffect(() => {
+    return () => stopCamera();
+  }, []);
+
+  const startCamera = async () => {
+    setCameraError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Is browser mein camera access supported nahi hai. Neeche ID box se check-in karein.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      streamRef.current = stream;
+      setCameraActive(true);
+      await new Promise((r) => setTimeout(r, 80));
+      const video = videoRef.current;
+      if (!video) return;
+      video.srcObject = stream;
+      await video.play();
+
+      const detector =
+        'BarcodeDetector' in window
+          ? new window.BarcodeDetector({ formats: ['qr_code'] })
+          : null;
+
+      const scanFrame = async () => {
+        if (!streamRef.current || !videoRef.current) return;
+        const vid = videoRef.current;
+        if (vid.readyState >= 2) {
+          let found = '';
+          if (detector) {
+            try {
+              const codes = await detector.detect(vid);
+              if (codes?.[0]?.rawValue) found = codes[0].rawValue;
+            } catch {
+              // Fallback below if detector throws
+            }
+          }
+          if (!found && canvasRef.current) {
+            const canvas = canvasRef.current;
+            const w = Math.min(480, vid.videoWidth || 480);
+            const h = Math.round(((vid.videoHeight || 360) / Math.max(vid.videoWidth || 480, 1)) * w);
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(vid, 0, 0, w, h);
+            const imgData = ctx.getImageData(0, 0, w, h);
+            const decoded = jsQR(imgData.data, w, h, { inversionAttempts: 'dontInvert' });
+            if (decoded?.data) found = decoded.data;
+          }
+
+          if (found) {
+            const now = Date.now();
+            if (lastCodeRef.current.code !== found || now - lastCodeRef.current.ts > 4000) {
+              lastCodeRef.current = { code: found, ts: now };
+              await processQrCode(found, 'qr');
+              stopCamera();
+              return;
+            }
+          }
+        }
+        rafRef.current = requestAnimationFrame(scanFrame);
+      };
+
+      rafRef.current = requestAnimationFrame(scanFrame);
+    } catch {
+      setCameraError('Camera permission denied ya device camera busy hai. Browser settings check karein ya ID type karein.');
+      stopCamera();
+    }
+  };
+
+  const handleScanSubmit = async (e) => {
+    e.preventDefault();
+    if (!scanInput.trim()) return;
+    await processQrCode(scanInput, 'qr');
+    setScanInput('');
+  };
+
+  const dayRows = useMemo(
+    () =>
+      attendance
+        .filter((a) => (!dateFilter ? true : a.dateKey === dateFilter))
+        .sort((a, b) => String(b.checkInAt).localeCompare(String(a.checkInAt))),
+    [attendance, dateFilter]
+  );
+
+  const streakLeaders = useMemo(
+    () => [...members].sort((a, b) => Number(b.streak || 0) - Number(a.streak || 0)).slice(0, 5),
+    [members]
+  );
+
+  return (
+    <>
+      <div className="kiosk-grid">
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Smart QR / Camera Check-In Kiosk</h2>
+              <p className="panel-sub">Phone/webcam se QR scan karein ya ID type karein — expired plans auto-block!</p>
+            </div>
+            <QrCode size={22} color="var(--brand)" aria-hidden="true" />
+          </div>
+
+          <form onSubmit={handleScanSubmit} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 200px' }}>
+              <label htmlFor="kiosk-input" className="visually-hidden">Member ID, Phone ya QR Code</label>
+              <input
+                id="kiosk-input"
+                type="text"
+                value={scanInput}
+                onChange={(e) => setScanInput(e.target.value)}
+                placeholder="ID scan/type (e.g. IP-1001, 9810011223, Rohan)"
+                autoComplete="off"
+              />
+            </div>
+            <button type="submit" className="btn btn-primary">
+              <UserCheck size={16} aria-hidden="true" /> Check-In
+            </button>
+            <button
+              type="button"
+              className={`btn ${cameraActive ? 'btn-danger' : ''}`}
+              onClick={cameraActive ? stopCamera : startCamera}
+            >
+              {cameraActive ? <><CameraOff size={16} aria-hidden="true" /> Band Karein</> : <><Camera size={16} aria-hidden="true" /> Camera Scan</>}
+            </button>
+          </form>
+
+          {cameraError ? (
+            <div className="auth-banner" role="alert" style={{ marginBlockStart: 12 }}>
+              <span>{cameraError}</span>
+            </div>
+          ) : null}
+
+          {cameraActive ? (
+            <div className="scanner-box">
+              <video ref={videoRef} playsInline muted aria-label="Live QR scanner camera feed" />
+              <div className="scanner-reticle" aria-hidden="true" />
+              <div className="scanner-hint">Member ka Digital QR Code orange frame mein rakhein</div>
+              <canvas ref={canvasRef} hidden />
+            </div>
+          ) : null}
+
+          <div style={{ marginBlockStart: 12 }}>
+            <span className="field-hint">Quick test members (1-click check-in):</span>
+            <div className="chip-row" style={{ marginBlockStart: 6 }}>
+              {members.slice(0, 5).map((m) => {
+                const st = deriveMemberStatus(m, today);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="chip"
+                    onClick={() => processQrCode(m.code, 'kiosk')}
+                  >
+                    {m.name.split(' ')[0]} ({st === 'active' ? 'OK' : st})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {lastResult ? (
+            <div className={`kiosk-result ${lastResult.ok ? 'allowed' : 'blocked'}`} role="status" aria-live="polite">
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+                  {lastResult.ok ? (
+                    <CheckCircle2 size={22} color="var(--ok)" aria-hidden="true" />
+                  ) : (
+                    <ShieldAlert size={22} color="var(--danger)" aria-hidden="true" />
+                  )}
+                  <div>
+                    <strong style={{ display: 'block', fontSize: '0.96rem' }}>{lastResult.title}</strong>
+                    <span className="field-hint" style={{ color: 'var(--ink)' }}>{lastResult.detail}</span>
+                    {lastResult.member ? (
+                      <div className="field-hint" style={{ marginBlockStart: 4 }}>
+                        Plan: {lastResult.member.planName} • Expiry: {formatDateShort(lastResult.member.expiryDate)} • Due: {formatINR(lastResult.member.dueAmount || 0)}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                {!lastResult.ok && lastResult.member ? (
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('billing')}>
+                    Renew Now
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Top Consistency Streaks</h2>
+              <p className="panel-sub">Regular members ko reward ya shout-out dein</p>
+            </div>
+            <Flame size={20} color="var(--brand)" aria-hidden="true" />
+          </div>
+          <ul className="alert-list">
+            {streakLeaders.map((m, i) => (
+              <li key={m.id} className="alert-item" style={{ alignItems: 'center', padding: '10px 12px' }}>
+                <div>
+                  <strong>#{i + 1} {m.name}</strong>
+                  <span>{m.totalVisits || 0} total visits • {m.planName}</span>
+                </div>
+                <span className="badge badge-warn tabular">{m.streak || 0} din streak</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-header">
+          <div>
+            <h2 className="panel-title">Attendance Register</h2>
+            <p className="panel-sub">{dayRows.length} entries dikh rahi hain</p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <label htmlFor="att-date" className="visually-hidden">Date filter</label>
+            <input
+              id="att-date"
+              type="date"
+              style={{ inlineSize: 165 }}
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+            />
+            <button type="button" className="btn btn-sm" onClick={() => setDateFilter('')}>
+              All Dates
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => exportToCsv('ironpulse-attendance.csv', dayRows)}>
+              <Download size={14} aria-hidden="true" /> CSV
+            </button>
+          </div>
+        </div>
+
+        <div tabIndex={0} role="region" aria-label="Attendance log table" className="table-wrapper">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Member</th>
+                <th scope="col">Date</th>
+                <th scope="col">Check-In</th>
+                <th scope="col">Check-Out</th>
+                <th scope="col">Method</th>
+                <th scope="col">Gate Status</th>
+                <th scope="col">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {dayRows.map((a) => (
+                <tr key={a.id}>
+                  <th scope="row">
+                    <div>{a.memberName}</div>
+                    <span className="field-hint">{a.memberCode}</span>
+                  </th>
+                  <td data-label="Date" className="tabular">{formatDateShort(a.dateKey)}</td>
+                  <td data-label="Check-In" className="tabular">{formatTimeShort(a.checkInAt)}</td>
+                  <td data-label="Check-Out" className="tabular">{a.checkOutAt ? formatTimeShort(a.checkOutAt) : 'Inside Gym'}</td>
+                  <td data-label="Method"><span className="badge badge-neutral">{String(a.method || 'qr').toUpperCase()}</span></td>
+                  <td data-label="Gate Status">
+                    {a.gateResult === 'allowed' ? (
+                      <span className="badge badge-ok">Allowed</span>
+                    ) : (
+                      <span className="badge badge-danger">{a.gateResult === 'blocked_frozen' ? 'Blocked (Frozen)' : 'Blocked (Expired)'}</span>
+                    )}
+                    {a.note ? <div className="field-hint">{a.note}</div> : null}
+                  </td>
+                  <td data-label="Action">
+                    {a.gateResult === 'allowed' && !a.checkOutAt ? (
+                      <button type="button" className="btn btn-sm" onClick={() => onRecordCheckOut(a)}>
+                        <LogOut size={13} aria-hidden="true" /> Out
+                      </button>
+                    ) : (
+                      <span className="field-hint">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {!dayRows.length ? (
+                <tr>
+                  <td colSpan={7} className="empty-state">
+                    <strong>Is date par koi entry nahi hai</strong>
+                    Camera QR Scan karein ya ID type karke check-in karein.
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}

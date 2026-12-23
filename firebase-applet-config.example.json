@@ -1,0 +1,9 @@
+{
+  "projectId": "YOUR_GCP_PROJECT_ID",
+  "appId": "YOUR_FIREBASE_WEB_APP_ID",
+  "storageBucket": "YOUR_PROJECT.firebasestorage.app",
+  "apiKey": "YOUR_FIREBASE_WEB_API_KEY",
+  "authDomain": "YOUR_PROJECT.firebaseapp.com",
+  "messagingSenderId": "YOUR_SENDER_ID",
+  "firestoreDatabaseId": "ironpulse-db"
+}

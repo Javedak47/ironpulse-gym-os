@@ -1,0 +1,374 @@
+// IronPulse OS — Gym Automation Engine & Analytics Utilities
+
+export function todayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function addDaysISO(baseDateStr, days) {
+  const base = baseDateStr ? new Date(baseDateStr + 'T00:00:00') : new Date();
+  base.setDate(base.getDate() + Number(days || 0));
+  return base.toISOString().slice(0, 10);
+}
+
+export function daysBetween(dateA, dateB) {
+  if (!dateA || !dateB) return 0;
+  const a = new Date(String(dateA).slice(0, 10) + 'T00:00:00').getTime();
+  const b = new Date(String(dateB).slice(0, 10) + 'T00:00:00').getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.round((b - a) / 86400000);
+}
+
+export function formatINR(value) {
+  const num = Number(value || 0);
+  return '₹' + Math.round(num).toLocaleString('en-IN');
+}
+
+export function formatDateShort(dateStr) {
+  if (!dateStr) return '—';
+  const d = new Date(String(dateStr).length <= 10 ? `${dateStr}T00:00:00` : dateStr);
+  if (Number.isNaN(d.getTime())) return String(dateStr);
+  return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+export function formatTimeShort(isoStr) {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+export function normalizeIndianPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length === 10) return '91' + digits;
+  if (digits.startsWith('91') && digits.length === 12) return digits;
+  return digits;
+}
+
+export function buildWhatsAppUrl(phone, message) {
+  const normalized = normalizeIndianPhone(phone);
+  const text = encodeURIComponent(message || '');
+  return normalized ? `https://wa.me/${normalized}?text=${text}` : `https://wa.me/?text=${text}`;
+}
+
+export function deriveMemberStatus(member, today = todayISO()) {
+  if (!member) return 'active';
+  if (member.status === 'frozen') return 'frozen';
+  if (!member.expiryDate) return member.status || 'active';
+  const daysLeft = daysBetween(today, member.expiryDate);
+  if (daysLeft < 0) return 'overdue';
+  if (daysLeft <= 7) return 'expiring';
+  return 'active';
+}
+
+export function renderTemplate(template, vars = {}) {
+  return String(template || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_match, key) => {
+    const val = vars[key];
+    return val !== undefined && val !== null && val !== '' ? String(val) : '';
+  });
+}
+
+export const TRIGGER_LABELS = {
+  expiry_before: 'Expiry se pehle Reminder',
+  overdue_after: 'Overdue Fees / Auto-Freeze',
+  inactive_days: 'Absent Member Win-Back',
+  birthday: 'Birthday Wish + Offer',
+  welcome: 'Naya Member Welcome',
+  lead_followup: 'Trial Lead Follow-Up',
+  low_stock: 'Low Supplement Stock Alert',
+  equipment_service: 'Machine Service Alert',
+  trainer_payout: 'Trainer Payout Reminder'
+};
+
+export function evaluateAutomations({
+  gym,
+  members = [],
+  leads = [],
+  products = [],
+  equipment = [],
+  trainers = [],
+  rules = [],
+  existingLogs = []
+}) {
+  const today = todayISO();
+  const gymName = gym?.name || 'IronPulse Fitness';
+  const mmdd = today.slice(5, 10);
+
+  const alreadyQueued = new Set(
+    existingLogs
+      .filter((l) => String(l.triggeredAt || '').slice(0, 10) === today)
+      .map((l) => `${l.ruleId}:${l.targetId}`)
+  );
+
+  const generatedLogs = [];
+  const membersToFreeze = [];
+  const nowIso = new Date().toISOString();
+
+  for (const rule of rules) {
+    if (!rule.enabled) continue;
+    const threshold = Number(rule.daysThreshold ?? 3);
+
+    const pushLog = (targetType, targetId, targetName, phone, vars, overrideChannel) => {
+      const key = `${rule.id}:${targetId}`;
+      if (alreadyQueued.has(key)) return;
+      alreadyQueued.add(key);
+      generatedLogs.push({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        targetType,
+        targetId,
+        targetName,
+        phone: phone || '',
+        channel: overrideChannel || rule.channel || 'whatsapp',
+        message: renderTemplate(rule.template, { gym: gymName, ...vars }).slice(0, 1200),
+        status: 'queued',
+        triggeredAt: nowIso,
+        sentAt: ''
+      });
+    };
+
+    if (rule.triggerType === 'expiry_before') {
+      for (const m of members) {
+        if (m.status === 'frozen' || !m.expiryDate) continue;
+        const left = daysBetween(today, m.expiryDate);
+        if (left >= 0 && left <= threshold) {
+          pushLog('member', m.id, m.name, m.phone, {
+            name: m.name,
+            code: m.code,
+            plan: m.planName || 'Membership',
+            expiry: formatDateShort(m.expiryDate),
+            days: left,
+            amount: formatINR(m.dueAmount || m.feeAmount || 0)
+          });
+        }
+      }
+    } else if (rule.triggerType === 'overdue_after') {
+      for (const m of members) {
+        if (!m.expiryDate) continue;
+        const overdueDays = daysBetween(m.expiryDate, today);
+        if (overdueDays >= threshold && m.status !== 'frozen') {
+          pushLog('member', m.id, m.name, m.phone, {
+            name: m.name,
+            code: m.code,
+            plan: m.planName || 'Membership',
+            expiry: formatDateShort(m.expiryDate),
+            days: overdueDays,
+            amount: formatINR(m.dueAmount || m.feeAmount || 0)
+          });
+          if (rule.channel === 'freeze') {
+            membersToFreeze.push(m.id);
+          }
+        }
+      }
+    } else if (rule.triggerType === 'inactive_days') {
+      for (const m of members) {
+        if (m.status === 'frozen' || !m.lastCheckIn) continue;
+        const absentDays = daysBetween(m.lastCheckIn, today);
+        if (absentDays >= threshold) {
+          pushLog('member', m.id, m.name, m.phone, {
+            name: m.name,
+            code: m.code,
+            days: absentDays,
+            plan: m.planName || 'Membership'
+          });
+        }
+      }
+    } else if (rule.triggerType === 'birthday') {
+      for (const m of members) {
+        if (m.dob && String(m.dob).slice(5, 10) === mmdd) {
+          pushLog('member', m.id, m.name, m.phone, {
+            name: m.name,
+            code: m.code
+          });
+        }
+      }
+    } else if (rule.triggerType === 'welcome') {
+      for (const m of members) {
+        if (m.startDate && daysBetween(m.startDate, today) <= Math.max(threshold, 2) && daysBetween(m.startDate, today) >= 0) {
+          pushLog('member', m.id, m.name, m.phone, {
+            name: m.name,
+            code: m.code,
+            plan: m.planName || 'Membership',
+            expiry: formatDateShort(m.expiryDate)
+          });
+        }
+      }
+    } else if (rule.triggerType === 'lead_followup') {
+      for (const l of leads) {
+        if (l.stage === 'converted' || l.stage === 'lost') continue;
+        if (l.followUpDate && l.followUpDate <= today) {
+          pushLog('lead', l.id, l.name, l.phone, {
+            name: l.name,
+            plan: l.interest || 'Free Trial'
+          });
+        }
+      }
+    } else if (rule.triggerType === 'low_stock') {
+      for (const p of products) {
+        if (Number(p.stock) <= Number(p.minStock ?? threshold)) {
+          pushLog('product', p.id, p.name, gym?.phone || '', {
+            item: p.name,
+            days: p.stock,
+            amount: formatINR(p.price)
+          });
+        }
+      }
+    } else if (rule.triggerType === 'equipment_service') {
+      for (const eq of equipment) {
+        const dueDays = eq.nextServiceDate ? daysBetween(today, eq.nextServiceDate) : 999;
+        if (eq.condition !== 'good' || dueDays <= threshold) {
+          pushLog('equipment', eq.id, eq.name, gym?.phone || '', {
+            item: eq.name,
+            days: Math.max(0, dueDays),
+            plan: eq.vendor || 'Service Vendor'
+          });
+        }
+      }
+    } else if (rule.triggerType === 'trainer_payout') {
+      for (const t of trainers) {
+        if (t.status === 'active') {
+          pushLog('trainer', t.id, t.name, t.phone, {
+            name: t.name,
+            amount: formatINR(Number(t.salary || 0) + Number(t.ptClients || 0) * 1500)
+          });
+        }
+      }
+    }
+  }
+
+  return { generatedLogs, membersToFreeze };
+}
+
+export function exportToCsv(filename, rows) {
+  if (!rows?.length) return;
+  const headers = Object.keys(rows[0]);
+  const esc = (v) => {
+    const s = String(v ?? '').replace(/"/g, '""');
+    return /[",\n]/.test(s) ? `"${s}"` : s;
+  };
+  const csv = [headers.join(','), ...rows.map((r) => headers.map((h) => esc(r[h])).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function calculateMetrics({ weightKg, heightCm, age, gender, activity, goal }) {
+  const w = Number(weightKg) || 70;
+  const h = Number(heightCm) || 170;
+  const a = Number(age) || 26;
+  const hm = h / 100;
+  const bmi = hm > 0 ? +(w / (hm * hm)).toFixed(1) : 0;
+  const bmr = Math.round(10 * w + 6.25 * h - 5 * a + (gender === 'female' ? -161 : 5));
+  const factors = { sedentary: 1.2, light: 1.375, moderate: 1.55, high: 1.725, athlete: 1.9 };
+  const tdee = Math.round(bmr * (factors[activity] || 1.55));
+  const targetCalories = goal === 'cut' ? tdee - 450 : goal === 'bulk' ? tdee + 350 : tdee;
+  const proteinG = Math.round(w * (goal === 'cut' ? 2.0 : 1.8));
+  const fatsG = Math.round((targetCalories * 0.25) / 9);
+  const carbsG = Math.max(80, Math.round((targetCalories - proteinG * 4 - fatsG * 9) / 4));
+  let bmiLabel = 'Normal';
+  if (bmi < 18.5) bmiLabel = 'Underweight';
+  else if (bmi >= 30) bmiLabel = 'Obese';
+  else if (bmi >= 25) bmiLabel = 'Overweight';
+  return { bmi, bmiLabel, bmr, tdee, targetCalories, proteinG, carbsG, fatsG };
+}
+
+export function buildUpiUri({ upiId, payeeName, amount, note, tr }) {
+  const pa = String(upiId || '').trim();
+  if (!pa) return '';
+  const params = new URLSearchParams();
+  params.set('pa', pa);
+  params.set('pn', String(payeeName || 'Gym').trim().slice(0, 60));
+  const num = Number(amount || 0);
+  if (num > 0) params.set('am', num.toFixed(2));
+  params.set('cu', 'INR');
+  if (note) params.set('tn', String(note).slice(0, 80));
+  if (tr) params.set('tr', String(tr).replace(/[^a-zA-Z0-9-]/g, '').slice(0, 35));
+  return `upi://pay?${params.toString()}`;
+}
+
+export function encodePortalPayload(obj) {
+  try {
+    const json = JSON.stringify(obj);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function decodePortalPayload(token) {
+  try {
+    if (!token || token.length > 16000) return null;
+    const b64 = String(token).replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob(pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    const parsed = JSON.parse(new TextDecoder().decode(bytes));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export const CAMPAIGN_PRESETS = [
+  {
+    id: 'diwali',
+    title: 'Diwali Fitness Offer',
+    template: 'Shubh Deepawali {{name}} ji! {{gym}} ka festive offer: Quarterly ya Annual plan par flat 20% OFF + Free Diet Chart. Aaj hi offer lock karein!'
+  },
+  {
+    id: 'newyear',
+    title: 'New Year Resolution',
+    template: 'Hi {{name}}! Naye saal mein naya fitness goal set karein {{gym}} ke saath. Early-bird renewal par 1 month FREE + Body Scan bilkul free!'
+  },
+  {
+    id: 'summer',
+    title: 'Summer Fat Loss Batch',
+    template: 'Namaste {{name}}! {{gym}} ka 60-Day Fat Loss HIIT Batch shuru ho raha hai. Limited 15 seats — apna slot book karein!'
+  },
+  {
+    id: 'referral',
+    title: 'Refer-a-Friend ₹500 Off',
+    template: 'Hey {{name}}! Apne dost ko {{gym}} mein layein aur aap dono ko milega ₹500 flat discount agle renewal ya Personal Training par!'
+  },
+  {
+    id: 'winback',
+    title: 'Comeback Pass (Overdue / Absent)',
+    template: 'We miss you {{name}}! {{gym}} aapke liye laya hai special comeback offer — zero re-joining fee + ₹300 off. Chalo wapas start karein!'
+  }
+];
+
+export function buildCampaignLogs({ campaignName, recipients = [], template, gymName }) {
+  const nowIso = new Date().toISOString();
+  const safeRule = `Campaign: ${String(campaignName || 'Broadcast').trim()}`.slice(0, 140);
+  return recipients
+    .filter((r) => r && r.phone)
+    .map((r) => ({
+      ruleId: 'campaign-manual',
+      ruleName: safeRule,
+      targetType: r._targetType || 'member',
+      targetId: String(r.id || 'target').slice(0, 128),
+      targetName: String(r.name || 'Member').slice(0, 120),
+      phone: String(r.phone || '').slice(0, 30),
+      channel: 'whatsapp',
+      message: renderTemplate(template, {
+        gym: gymName || 'IronPulse Fitness Studio',
+        name: r.name || 'Member',
+        code: r.code || '',
+        plan: r.planName || r.interest || 'Membership',
+        expiry: r.expiryDate ? formatDateShort(r.expiryDate) : '',
+        amount: formatINR(r.dueAmount || r.feeAmount || 0),
+        days: ''
+      }).slice(0, 1200),
+      status: 'queued',
+      triggeredAt: nowIso,
+      sentAt: ''
+    }));
+}
+
