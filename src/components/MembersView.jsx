@@ -22,6 +22,7 @@ import {
   exportToCsv,
   formatDateShort,
   formatINR,
+  nextMemberCode,
   todayISO
 } from '../lib/automation.js';
 import Modal from './Modal.jsx';
@@ -176,7 +177,7 @@ export default function MembersView({
     const fee = Number(memberForm.feeAmount || 0);
     const paid = Number(memberForm.paidAmount || 0);
     const due = Math.max(0, fee - paid);
-    const code = editingMember?.code || `IP-${1001 + members.length + Math.floor(Math.random() * 90)}`;
+    const code = editingMember?.code || nextMemberCode(members);
     const payload = {
       ...memberForm,
       code,
@@ -463,7 +464,7 @@ export default function MembersView({
             </div>
             <div className="field">
               <label htmlFor="mem-phone">Mobile / WhatsApp Number *</label>
-              <input id="mem-phone" type="tel" required maxLength={20} inputMode="tel" value={memberForm.phone} onChange={(e) => setMemberForm({ ...memberForm, phone: e.target.value })} placeholder="9876543210" />
+              <input id="mem-phone" type="tel" required maxLength={20} inputMode="tel" pattern="[0-9+() -]*[0-9][0-9+() -]*" title="Valid phone number" value={memberForm.phone} onChange={(e) => setMemberForm({ ...memberForm, phone: e.target.value })} placeholder="9876543210" />
             </div>
             <div className="field">
               <label htmlFor="mem-email">Email</label>
@@ -496,15 +497,15 @@ export default function MembersView({
             </div>
             <div className="field">
               <label htmlFor="mem-exp">Expiry Date *</label>
-              <input id="mem-exp" type="date" required value={memberForm.expiryDate} onChange={(e) => setMemberForm({ ...memberForm, expiryDate: e.target.value })} />
+              <input id="mem-exp" type="date" min={memberForm.startDate || undefined} required value={memberForm.expiryDate} onChange={(e) => setMemberForm({ ...memberForm, expiryDate: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="mem-fee">Plan Fee (₹)</label>
-              <input id="mem-fee" type="number" min="0" value={memberForm.feeAmount} onChange={(e) => setMemberForm({ ...memberForm, feeAmount: e.target.value })} />
+              <input id="mem-fee" type="number" min="0" max={10000000} value={memberForm.feeAmount} onChange={(e) => setMemberForm({ ...memberForm, feeAmount: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="mem-paid">Abhi Paid (₹)</label>
-              <input id="mem-paid" type="number" min="0" value={memberForm.paidAmount} onChange={(e) => setMemberForm({ ...memberForm, paidAmount: e.target.value })} />
+              <input id="mem-paid" type="number" min="0" max={10000000} value={memberForm.paidAmount} onChange={(e) => setMemberForm({ ...memberForm, paidAmount: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="mem-goal">Fitness Goal</label>
@@ -637,7 +638,7 @@ export default function MembersView({
             </div>
             <div className="field">
               <label htmlFor="lead-phone">WhatsApp Phone *</label>
-              <input id="lead-phone" type="tel" required maxLength={20} value={leadForm.phone} onChange={(e) => setLeadForm({ ...leadForm, phone: e.target.value })} />
+              <input id="lead-phone" type="tel" required maxLength={20} pattern="[0-9+() -]*[0-9][0-9+() -]*" title="Valid phone number" value={leadForm.phone} onChange={(e) => setLeadForm({ ...leadForm, phone: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="lead-source">Source</label>
@@ -651,7 +652,7 @@ export default function MembersView({
             </div>
             <div className="field">
               <label htmlFor="lead-stage">Stage</label>
-              <select id="lead-stage" value={leadForm.stage} onChange={(e) => setLeadForm({ ...leadForm, stage: e.target.value })}>
+              <select id="lead-stage" disabled={editingLead?.stage === 'converted'} value={leadForm.stage} onChange={(e) => setLeadForm({ ...leadForm, stage: e.target.value })}>
                 <option value="new">New Inquiry</option>
                 <option value="trial_booked">Trial Booked</option>
                 <option value="followed_up">Followed Up</option>

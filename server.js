@@ -106,14 +106,14 @@ app.get('/api/automation/digest', async (req, res) => {
 
     membersSnap.forEach((doc) => {
       const m = doc.data();
+      if (typeof m.dueAmount === 'number' && m.dueAmount > 0) totalDue += m.dueAmount;
       if (m.status === 'frozen') return;
-      const expMs = m.expiryDate ? new Date(m.expiryDate).getTime() : NaN;
-      const diffDays = Number.isFinite(expMs) ? Math.ceil((expMs - todayMs) / 86400000) : 999;
+      const expMs = m.expiryDate ? new Date(`${String(m.expiryDate).slice(0, 10)}T00:00:00.000Z`).getTime() : NaN;
+      const diffDays = Number.isFinite(expMs) ? Math.round((expMs - todayMs) / 86400000) : 999;
       if (diffDays < 0 || m.status === 'overdue') overdueMembers += 1;
       else if (diffDays <= 7) expiringSoon += 1;
       else activeMembers += 1;
 
-      if (typeof m.dueAmount === 'number' && m.dueAmount > 0) totalDue += m.dueAmount;
       if (m.lastCheckIn) {
         const lastMs = new Date(m.lastCheckIn).getTime();
         if (Number.isFinite(lastMs) && Math.floor((Date.now() - lastMs) / 86400000) >= 5) {
@@ -131,7 +131,7 @@ app.get('/api/automation/digest', async (req, res) => {
     let lowStockItems = 0;
     productsSnap.forEach((doc) => {
       const p = doc.data();
-      if (Number(p.stock) <= Number(p.minStock || 3)) lowStockItems += 1;
+      if (Number(p.stock) <= Number(p.minStock ?? 3)) lowStockItems += 1;
     });
 
     let serviceDueEquipment = 0;
@@ -144,7 +144,8 @@ app.get('/api/automation/digest', async (req, res) => {
 
     let totalRevenue = 0;
     paymentsSnap.forEach((doc) => {
-      totalRevenue += Number(doc.data().totalAmount || 0);
+      const p = doc.data();
+      if (p.status !== 'refunded') totalRevenue += Number(p.totalAmount || 0);
     });
 
     let totalExpenses = 0;
@@ -174,6 +175,11 @@ app.get('/api/automation/digest', async (req, res) => {
     console.error('Digest query failed:', err);
     res.status(500).json({ error: 'Could not compute automation digest.' });
   }
+});
+
+// Return 404 JSON for unknown API endpoints instead of SPA index.html
+app.all('/api/{*splat}', (_req, res) => {
+  res.status(404).json({ error: 'API route not found.' });
 });
 
 // Serve static built frontend

@@ -46,6 +46,8 @@ import {
   decodePortalPayload,
   deriveMemberStatus,
   evaluateAutomations,
+  nextInvoiceNo,
+  nextMemberCode,
   todayISO
 } from './lib/automation.js';
 import { buildSeedData } from './lib/seedData.js';
@@ -107,14 +109,21 @@ const COLLECTION_NAMES = [
 
 export default function App() {
   const [page, setPage] = useState('dashboard');
-  const [portalSnapshot, setPortalSnapshot] = useState(() => {
+  const [portalState] = useState(() => {
     try {
       const token = new URLSearchParams(window.location.search).get('portal');
-      return token ? decodePortalPayload(token) : null;
+      if (!token) return { snapshot: null, error: '' };
+      const decoded = decodePortalPayload(token);
+      if (!decoded || Array.isArray(decoded)) {
+        return { snapshot: null, error: 'Invalid ya corrupted Member Portal link hai. Admin se naya link maangein.' };
+      }
+      return { snapshot: decoded, error: '' };
     } catch {
-      return null;
+      return { snapshot: null, error: 'Member Portal link read nahi ho saka.' };
     }
   });
+  const [portalSnapshot, setPortalSnapshot] = useState(portalState.snapshot);
+  const [portalError, setPortalError] = useState(portalState.error);
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authFallbackUrl, setAuthFallbackUrl] = useState('');
@@ -251,7 +260,10 @@ export default function App() {
     (Boolean(cloudGym) ||
       cloudCollections.members.length > 0 ||
       cloudCollections.plans.length > 0 ||
-      cloudCollections.automations.length > 0);
+      cloudCollections.attendance.length > 0 ||
+      cloudCollections.payments.length > 0 ||
+      cloudCollections.automations.length > 0 ||
+      cloudCollections.automationLogs.length > 0);
 
   const handleSignIn = useCallback(async () => {
     setAuthHint('');
@@ -383,7 +395,18 @@ export default function App() {
       note = 'Plan paused/frozen hai — front desk par resume karein.';
     } else if (status === 'overdue') {
       gateResult = 'blocked_expired';
-      note = `Membership expired hai. Renewal/Due clear karein.`;
+      note = 'Membership expired hai. Renewal/Due clear karein.';
+    }
+
+    if (gateResult === 'allowed') {
+      const existingOpen = activeData.attendance.find(
+        (a) => a.memberId === member.id && a.dateKey === today && a.gateResult === 'allowed' && !a.checkOutAt
+      );
+      if (existingOpen) {
+        const dupNote = 'Member pehle se gym mein checked-in hai. Pehle Check-Out karein.';
+        toast(`${member.name} pehle se checked-in hain.`, 'err');
+        return { ...existingOpen, duplicate: true, note: dupNote };
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -401,15 +424,19 @@ export default function App() {
       note
     };
     try {
-      await addDoc(collection(db, 'attendance'), attPayload);
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, 'attendance')), attPayload);
       if (gateResult === 'allowed') {
-        await updateDoc(doc(db, 'members', member.id), {
+        const lastDate = String(member.lastCheckIn || '').slice(0, 10);
+        const nextStreak = lastDate === today ? Number(member.streak || 0) : Number(member.streak || 0) + 1;
+        batch.update(doc(db, 'members', member.id), {
           lastCheckIn: nowIso,
-          streak: Number(member.streak || 0) + 1,
+          streak: nextStreak,
           totalVisits: Number(member.totalVisits || 0) + 1,
           updatedAt: nowIso
         });
       }
+      await batch.commit();
       toast(gateResult === 'allowed' ? `${member.name} check-in success!` : `${member.name} gate blocked!`, gateResult === 'allowed' ? 'ok' : 'err');
       return attPayload;
     } catch (err) {
@@ -427,25 +454,81 @@ export default function App() {
     const u = await requireAuth();
     if (!u) return false;
     try {
-      await addDoc(collection(db, 'payments'), { ...payPayload, ownerId: u.uid });
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, 'payments')), { ...payPayload, ownerId: u.uid });
       if (extendMembership && member && plan) {
         const baseDate = member.expiryDate && member.expiryDate > todayISO() ? member.expiryDate : todayISO();
         const nextExp = addDaysISO(baseDate, plan.durationDays || 30);
-        await updateDoc(doc(db, 'members', member.id), {
+        const paidDelta = Math.max(0, Number(payPayload.baseAmount || 0) - Number(payPayload.discount || 0));
+        batch.update(doc(db, 'members', member.id), {
           planId: plan.id,
           planName: plan.name,
           expiryDate: nextExp,
+          feeAmount: Number(plan.price || 0),
           dueAmount: 0,
-          paidAmount: Number(member.paidAmount || 0) + Number(payPayload.baseAmount || 0),
+          paidAmount: Math.min(10000000, Number(member.paidAmount || 0) + paidDelta),
           status: 'active',
           updatedAt: new Date().toISOString()
         });
       }
+      await batch.commit();
       toast(`Invoice ${payPayload.invoiceNo} save ho gaya!`, 'ok');
       return true;
     } catch (err) {
       toast('Payment save nahi ho saka.', 'err');
       handleFirestoreError(err, OperationType.WRITE, 'payments');
+      return false;
+    }
+  };
+
+  const handleSellProduct = async (p, { method = 'upi', memberId = '' } = {}) => {
+    const u = await requireAuth();
+    if (!u) return false;
+    if (Number(p.stock) <= 0) {
+      toast(`${p.name} out of stock hai! Pehle inventory refill karein.`, 'err');
+      return false;
+    }
+    const safeMethod = ['upi', 'cash', 'card', 'bank'].includes(method) ? method : 'upi';
+    const buyer = memberId ? activeData.members.find((m) => m.id === memberId) : null;
+    const baseAmount = Math.max(0, Number(p.price || 0));
+    const gstRate = activeGym?.gstEnabled ? Number(activeGym?.gstRate ?? 18) : 0;
+    const gstAmount = gstRate === 0 ? 0 : Math.round((baseAmount * gstRate) / 100);
+    const totalAmount = baseAmount + gstAmount;
+    const invoiceNo = nextInvoiceNo(activeData.payments);
+    const nowIso = new Date().toISOString();
+
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'products', p.id), {
+        stock: Math.max(0, Number(p.stock) - 1),
+        soldCount: Number(p.soldCount || 0) + 1
+      });
+      batch.set(doc(collection(db, 'payments')), {
+        ownerId: u.uid,
+        invoiceNo,
+        memberId: buyer?.id || '',
+        memberName: buyer?.name || 'Walk-in Customer',
+        memberPhone: buyer?.phone || activeGym?.phone || '',
+        planId: p.id,
+        planName: `POS: ${String(p.name || 'Product')}`.slice(0, 100),
+        baseAmount,
+        discount: 0,
+        gstRate,
+        gstAmount,
+        totalAmount,
+        method: safeMethod,
+        status: 'paid',
+        paidDate: todayISO(),
+        reference: `POS-${invoiceNo}`,
+        notes: 'Supplement POS sale',
+        createdAt: nowIso
+      });
+      await batch.commit();
+      toast(`${p.name} bik gaya! Invoice ${invoiceNo} (${safeMethod.toUpperCase()}) save ho gaya.`, 'ok');
+      return true;
+    } catch (err) {
+      toast('POS sale save nahi ho saki.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'products');
       return false;
     }
   };
@@ -460,6 +543,8 @@ export default function App() {
       products: activeData.products,
       equipment: activeData.equipment,
       trainers: activeData.trainers,
+      plans: activeData.plans,
+      payments: activeData.payments,
       rules: activeData.automations,
       existingLogs: activeData.automationLogs
     });
@@ -470,24 +555,30 @@ export default function App() {
     }
 
     try {
-      const batch = writeBatch(db);
+      const ops = [];
       for (const log of generatedLogs) {
-        batch.set(doc(collection(db, 'automationLogs')), { ...log, ownerId: u.uid });
+        ops.push((b) => b.set(doc(collection(db, 'automationLogs')), { ...log, ownerId: u.uid }));
       }
-      for (const memberId of membersToFreeze) {
-        batch.update(doc(db, 'members', memberId), { status: 'frozen', updatedAt: new Date().toISOString() });
+      for (const memberId of new Set(membersToFreeze)) {
+        ops.push((b) => b.update(doc(db, 'members', memberId), { status: 'frozen', updatedAt: new Date().toISOString() }));
       }
       const touchedRules = new Set(generatedLogs.map((l) => l.ruleId));
       const nowIso = new Date().toISOString();
       for (const r of activeData.automations) {
         if (touchedRules.has(r.id)) {
-          batch.update(doc(db, 'automations', r.id), {
-            runCount: Number(r.runCount || 0) + 1,
-            lastRunAt: nowIso
-          });
+          ops.push((b) =>
+            b.update(doc(db, 'automations', r.id), {
+              runCount: Number(r.runCount || 0) + 1,
+              lastRunAt: nowIso
+            })
+          );
         }
       }
-      await batch.commit();
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        for (const apply of ops.slice(i, i + 450)) apply(batch);
+        await batch.commit();
+      }
       toast(`Automation run: ${generatedLogs.length} messages queue, ${membersToFreeze.length} auto-freeze.`, 'ok');
       setPage('automations');
     } catch (err) {
@@ -518,12 +609,18 @@ export default function App() {
   const handleConvertLead = async (lead) => {
     const u = await requireAuth();
     if (!u) return;
+    if (lead.stage === 'converted') {
+      toast('Yeh lead pehle hi member ban chuki hai.', 'ok');
+      return;
+    }
     const plan = activeData.plans[0];
     const today = todayISO();
+    const nowIso = new Date().toISOString();
     try {
-      await addDoc(collection(db, 'members'), {
+      const batch = writeBatch(db);
+      batch.set(doc(collection(db, 'members')), {
         ownerId: u.uid,
-        code: `IP-${1010 + activeData.members.length}`,
+        code: nextMemberCode(activeData.members),
         name: lead.name,
         phone: lead.phone,
         email: '',
@@ -546,10 +643,11 @@ export default function App() {
         lastCheckIn: '',
         streak: 0,
         totalVisits: 0,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString()
+        createdAt: nowIso,
+        updatedAt: nowIso
       });
-      await updateDoc(doc(db, 'leads', lead.id), { stage: 'converted' });
+      batch.update(doc(db, 'leads', lead.id), { stage: 'converted' });
+      await batch.commit();
       toast(`${lead.name} ab active Member ban gaye!`, 'ok');
     } catch (err) {
       toast('Lead convert nahi ho saka.', 'err');
@@ -719,6 +817,24 @@ export default function App() {
         </header>
 
         <main className="page-content">
+          {portalError ? (
+            <div className="auth-banner no-print" role="alert">
+              <span>{portalError}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setPortalError('');
+                  if (window.location.search.includes('portal=')) {
+                    window.history.replaceState({}, '', window.location.pathname);
+                  }
+                }}
+              >
+                Band Karein
+              </button>
+            </div>
+          ) : null}
+
           {authReady && !user ? (
             <div className="preview-banner no-print">
               <span>
@@ -868,11 +984,12 @@ export default function App() {
               workouts={activeData.workouts}
               diets={activeData.diets}
               progress={activeData.progress}
-              onSaveWorkout={(w) => saveDoc('workouts', w, null, 'Workout split save ho gaya!')}
+              onSaveWorkout={(w, id) => saveDoc('workouts', w, id, id ? 'Workout split update ho gaya!' : 'Workout split save ho gaya!')}
               onDeleteWorkout={(w) => removeDoc('workouts', w, w.name)}
-              onSaveDiet={(d) => saveDoc('diets', d, null, 'Diet plan save ho gaya!')}
+              onSaveDiet={(d, id) => saveDoc('diets', d, id, id ? 'Diet plan update ho gaya!' : 'Diet plan save ho gaya!')}
               onDeleteDiet={(d) => removeDoc('diets', d, d.name)}
-              onSaveProgress={(pr) => saveDoc('progress', pr, null, 'Measurement log save ho gaya!')}
+              onSaveProgress={(pr, id) => saveDoc('progress', pr, id, id ? 'Measurement log update ho gaya!' : 'Measurement log save ho gaya!')}
+              onDeleteProgress={(pr) => removeDoc('progress', pr, `${pr.memberName} (${pr.date})`)}
             />
           ) : null}
 
@@ -882,26 +999,29 @@ export default function App() {
               classes={activeData.classes}
               equipment={activeData.equipment}
               products={activeData.products}
-              onSaveTrainer={(t) => saveDoc('trainers', t, null, 'Trainer add ho gaya!')}
+              plans={activeData.plans}
+              members={activeData.members}
+              payments={activeData.payments}
+              onSaveTrainer={(t, id) => saveDoc('trainers', t, id, id ? 'Trainer update ho gaya!' : 'Trainer add ho gaya!')}
               onDeleteTrainer={(t) => removeDoc('trainers', t, t.name)}
-              onSaveClass={(c) => saveDoc('classes', c, null, 'Group class schedule ho gayi!')}
+              onSaveClass={(c, id) => saveDoc('classes', c, id, id ? 'Class update ho gayi!' : 'Group class schedule ho gayi!')}
+              onDeleteClass={(c) => removeDoc('classes', c, c.name)}
               onUpdateClassBook={(c, delta) => {
+                if (c.status === 'cancelled') {
+                  toast(`${c.name} cancelled hai — booking change nahi ho sakti.`, 'err');
+                  return false;
+                }
                 const next = Math.max(0, Math.min(Number(c.capacity || 15), Number(c.bookedCount || 0) + delta));
                 return saveDoc('classes', { bookedCount: next, status: next >= Number(c.capacity || 15) ? 'full' : 'open' }, c.id, delta > 0 ? 'Slot book ho gaya!' : 'Booking cancel hui.');
               }}
-              onSaveEquipment={(eq) => saveDoc('equipment', eq, null, 'Machine save ho gayi!')}
+              onSaveEquipment={(eq, id) => saveDoc('equipment', eq, id, id ? 'Equipment update ho gaya!' : 'Machine save ho gayi!')}
+              onDeleteEquipment={(eq) => removeDoc('equipment', eq, eq.name)}
               onUpdateEquipmentCondition={(eq, condition) =>
                 saveDoc('equipment', { condition }, eq.id, `${eq.name} status updated!`)
               }
-              onSaveProduct={(p) => saveDoc('products', p, null, 'Product store mein add ho gaya!')}
-              onSellProduct={(p) =>
-                saveDoc(
-                  'products',
-                  { stock: Math.max(0, Number(p.stock) - 1), soldCount: Number(p.soldCount || 0) + 1 },
-                  p.id,
-                  `${p.name} bik gaya (−1 stock)!`
-                )
-              }
+              onSaveProduct={(p, id) => saveDoc('products', p, id, id ? 'Product update ho gaya!' : 'Product store mein add ho gaya!')}
+              onDeleteProduct={(p) => removeDoc('products', p, p.name)}
+              onSellProduct={handleSellProduct}
             />
           ) : null}
 

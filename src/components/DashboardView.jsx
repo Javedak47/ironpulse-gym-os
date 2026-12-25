@@ -53,12 +53,14 @@ export default function DashboardView({
 
   const todayCheckIns = attendance.filter((a) => a.dateKey === today && a.gateResult === 'allowed');
   const todayBlocked = attendance.filter((a) => a.dateKey === today && a.gateResult !== 'allowed');
-  const totalRevenue = payments.reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
+  const totalRevenue = payments
+    .filter((p) => p.status !== 'refunded')
+    .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
   const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const totalDue = members.reduce((sum, m) => sum + Number(m.dueAmount || 0), 0);
   const activeRules = automations.filter((r) => r.enabled).length;
   const queuedAlerts = automationLogs.filter((l) => l.status === 'queued');
-  const lowStock = products.filter((p) => Number(p.stock) <= Number(p.minStock || 3));
+  const lowStock = products.filter((p) => Number(p.stock) <= Number(p.minStock ?? 3));
   const serviceDue = equipment.filter((e) => e.condition !== 'good' || (e.nextServiceDate && e.nextServiceDate <= today));
   const pendingLeads = leads.filter((l) => l.stage !== 'converted' && l.stage !== 'lost');
 
@@ -189,7 +191,7 @@ export default function DashboardView({
               <li key={p.id} className="alert-item">
                 <div>
                   <strong>Low Stock: {p.name}</strong>
-                  <span>Sirf {p.stock} {p.unit} bacha hai (min {p.minStock || 3}). Reorder karne ka time.</span>
+                  <span>Sirf {p.stock} {p.unit} bacha hai (min {p.minStock ?? 3}). Reorder karne ka time.</span>
                 </div>
                 <button type="button" className="btn btn-sm" onClick={() => onNavigate('operations')}>
                   Stock
@@ -245,7 +247,10 @@ export default function DashboardView({
 
           <h3 style={{ margin: '0 0 10px', fontSize: '0.9rem' }}>Aaj ki Recent Entry</h3>
           <ul className="alert-list">
-            {attendance.slice(0, 3).map((att) => (
+            {[...attendance]
+              .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))
+              .slice(0, 3)
+              .map((att) => (
               <li key={att.id} className="alert-item" style={{ padding: '9px 11px' }}>
                 <div>
                   <strong>{att.memberName} ({att.memberCode})</strong>

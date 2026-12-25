@@ -85,13 +85,15 @@ export default function AttendanceView({
     }
     const res = await onRecordCheckIn(match, method);
     if (res) {
-      playBeep(res.gateResult === 'allowed');
+      const isAllowed = res.gateResult === 'allowed';
+      playBeep(isAllowed);
       setLastResult({
-        ok: res.gateResult === 'allowed',
+        ok: isAllowed,
         member: match,
         gateResult: res.gateResult,
-        title:
-          res.gateResult === 'allowed'
+        title: res.duplicate
+          ? `Pehle se Check-In Hai (${match.name})`
+          : isAllowed
             ? `Gate Open — Welcome ${match.name}!`
             : res.gateResult === 'blocked_frozen'
               ? `Gate Blocked — Plan Frozen (${match.name})`

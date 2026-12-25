@@ -9,7 +9,7 @@ export function buildSeedData() {
     const [hh, mm] = hhmm.split(':').map(Number);
     const d = new Date(`${dateStr}T00:00:00.000Z`);
     d.setUTCHours(hh - 5, mm - 30, 0, 0);
-    return d.toISOString();
+    return new Date(Math.min(d.getTime(), Date.now())).toISOString();
   };
 
   const gym = {

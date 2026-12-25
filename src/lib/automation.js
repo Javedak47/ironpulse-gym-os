@@ -5,17 +5,45 @@ export function todayISO() {
 }
 
 export function addDaysISO(baseDateStr, days) {
-  const base = baseDateStr ? new Date(baseDateStr + 'T00:00:00') : new Date();
-  base.setDate(base.getDate() + Number(days || 0));
+  const isoDate = baseDateStr ? String(baseDateStr).slice(0, 10) : todayISO();
+  const base = new Date(`${isoDate}T00:00:00.000Z`);
+  base.setUTCDate(base.getUTCDate() + Number(days || 0));
   return base.toISOString().slice(0, 10);
 }
 
 export function daysBetween(dateA, dateB) {
   if (!dateA || !dateB) return 0;
-  const a = new Date(String(dateA).slice(0, 10) + 'T00:00:00').getTime();
-  const b = new Date(String(dateB).slice(0, 10) + 'T00:00:00').getTime();
+  const a = new Date(`${String(dateA).slice(0, 10)}T00:00:00.000Z`).getTime();
+  const b = new Date(`${String(dateB).slice(0, 10)}T00:00:00.000Z`).getTime();
   if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   return Math.round((b - a) / 86400000);
+}
+
+export function isCountablePayment(payment) {
+  return Boolean(payment) && payment.status !== 'refunded';
+}
+
+export function nextInvoiceNo(payments = [], year = new Date().getUTCFullYear()) {
+  const prefix = `IP-${year}-`;
+  let maxSeq = 100;
+  for (const p of payments) {
+    const inv = String(p?.invoiceNo || '');
+    if (!inv.startsWith(prefix)) continue;
+    const seq = Number.parseInt(inv.slice(prefix.length), 10);
+    if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+  }
+  return `${prefix}${maxSeq + 1}`;
+}
+
+export function nextMemberCode(members = []) {
+  let maxNum = 1000;
+  for (const m of members) {
+    const match = /^IP-(\d+)$/i.exec(String(m?.code || '').trim());
+    if (!match) continue;
+    const n = Number.parseInt(match[1], 10);
+    if (Number.isFinite(n) && n > maxNum) maxNum = n;
+  }
+  return `IP-${maxNum + 1}`;
 }
 
 export function formatINR(value) {
@@ -79,6 +107,42 @@ export const TRIGGER_LABELS = {
   trainer_payout: 'Trainer Payout Reminder'
 };
 
+export function calculateTrainerPayout(trainer, { plans = [], members = [], payments = [] } = {}) {
+  const salary = Number(trainer?.salary || 0);
+  const commissionPct = Math.max(0, Number(trainer?.commissionPct || 0));
+  const ptClients = Math.max(0, Number(trainer?.ptClients || 0));
+  if (!trainer) {
+    return { salary: 0, ptClients: 0, commissionPct: 0, ptRevenue: 0, commission: 0, total: 0, source: 'estimated' };
+  }
+
+  const ptPlanIds = new Set(plans.filter((pl) => pl.category === 'pt').map((pl) => pl.id));
+  const ptPlanPrice = Number(plans.find((pl) => pl.category === 'pt')?.price || 8500);
+  const assignedMemberIds = new Set(
+    members
+      .filter((m) => m.trainerId === trainer.id || (m.trainerName && trainer.name && m.trainerName === trainer.name))
+      .map((m) => m.id)
+  );
+
+  let actualPtRevenue = 0;
+  for (const p of payments) {
+    if (!isCountablePayment(p)) continue;
+    const isPtPayment = ptPlanIds.has(p.planId) || /personal training|\bpt\b/i.test(String(p.planName || ''));
+    if (!isPtPayment) continue;
+    if (p.memberId && assignedMemberIds.has(p.memberId)) {
+      actualPtRevenue += Math.max(0, Number(p.baseAmount || 0) - Number(p.discount || 0));
+    }
+  }
+
+  if (actualPtRevenue > 0) {
+    const commission = Math.round((actualPtRevenue * commissionPct) / 100);
+    return { salary, ptClients, commissionPct, ptRevenue: actualPtRevenue, commission, total: salary + commission, source: 'actual' };
+  }
+
+  const estPtRevenue = ptClients * ptPlanPrice;
+  const commission = Math.round((estPtRevenue * commissionPct) / 100);
+  return { salary, ptClients, commissionPct, ptRevenue: estPtRevenue, commission, total: salary + commission, source: 'estimated' };
+}
+
 export function evaluateAutomations({
   gym,
   members = [],
@@ -86,6 +150,8 @@ export function evaluateAutomations({
   products = [],
   equipment = [],
   trainers = [],
+  plans = [],
+  payments = [],
   rules = [],
   existingLogs = []
 }) {
@@ -226,9 +292,10 @@ export function evaluateAutomations({
     } else if (rule.triggerType === 'trainer_payout') {
       for (const t of trainers) {
         if (t.status === 'active') {
+          const payout = calculateTrainerPayout(t, { plans, members, payments });
           pushLog('trainer', t.id, t.name, t.phone, {
             name: t.name,
-            amount: formatINR(Number(t.salary || 0) + Number(t.ptClients || 0) * 1500)
+            amount: formatINR(payout.total)
           });
         }
       }
@@ -365,10 +432,11 @@ export function buildCampaignLogs({ campaignName, recipients = [], template, gym
         expiry: r.expiryDate ? formatDateShort(r.expiryDate) : '',
         amount: formatINR(r.dueAmount || r.feeAmount || 0),
         days: ''
-      }).slice(0, 1200),
+      }).trim().slice(0, 1200),
       status: 'queued',
       triggeredAt: nowIso,
       sentAt: ''
-    }));
+    }))
+    .filter((log) => log.message.length > 0);
 }
 

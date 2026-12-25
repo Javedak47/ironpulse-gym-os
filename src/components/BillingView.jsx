@@ -15,6 +15,8 @@ import {
   exportToCsv,
   formatDateShort,
   formatINR,
+  isCountablePayment,
+  nextInvoiceNo,
   todayISO
 } from '../lib/automation.js';
 import Modal from './Modal.jsx';
@@ -70,8 +72,9 @@ export default function BillingView({
   });
 
   const totals = useMemo(() => {
-    const revenue = payments.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
-    const gstCollected = payments.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
+    const countable = payments.filter(isCountablePayment);
+    const revenue = countable.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const gstCollected = countable.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
     const expenseSum = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
     return { revenue, gstCollected, expenseSum, profit: revenue - expenseSum };
   }, [payments, expenses]);
@@ -104,7 +107,7 @@ export default function BillingView({
     const member = members.find((m) => m.id === payForm.memberId);
     const plan = plans.find((p) => p.id === payForm.planId);
     if (!member || !plan) return;
-    const invoiceNo = `IP-${new Date().getFullYear()}-${101 + payments.length}`;
+    const invoiceNo = nextInvoiceNo(payments);
     const payload = {
       invoiceNo,
       memberId: member.id,
@@ -369,8 +372,8 @@ export default function BillingView({
               <input id="pay-gst" type="number" min="0" max="28" value={payForm.gstRate} onChange={(e) => setPayForm({ ...payForm, gstRate: e.target.value })} />
             </div>
             <div className="field">
-              <label htmlFor="pay-date">Date</label>
-              <input id="pay-date" type="date" value={payForm.paidDate} onChange={(e) => setPayForm({ ...payForm, paidDate: e.target.value })} />
+              <label htmlFor="pay-date">Date *</label>
+              <input id="pay-date" type="date" required value={payForm.paidDate} onChange={(e) => setPayForm({ ...payForm, paidDate: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="pay-ref">UPI / Ref No.</label>
@@ -397,7 +400,7 @@ export default function BillingView({
               <div className="upi-pay-box" style={{ marginBlockStart: 12, padding: 10 }}>
                 <div className="upi-qr-frame">
                   <QrCodeImg
-                    value={buildUpiUri({ upiId: gym.upiId, payeeName: gym.upiPayeeName || gym.name, amount: previewTotal, note: selectedPlan?.name || 'Gym Fee', tr: `INV${payments.length + 101}` })}
+                    value={buildUpiUri({ upiId: gym.upiId, payeeName: gym.upiPayeeName || gym.name, amount: previewTotal, note: selectedPlan?.name || 'Gym Fee', tr: nextInvoiceNo(payments).replace(/[^a-zA-Z0-9-]/g, '') })}
                     size={96}
                     alt="Scan to pay via UPI"
                   />
@@ -548,11 +551,11 @@ export default function BillingView({
             </div>
             <div className="field">
               <label htmlFor="pl-days">Duration (Days) *</label>
-              <input id="pl-days" type="number" min="1" step="1" required value={planForm.durationDays} onChange={(e) => setPlanForm({ ...planForm, durationDays: e.target.value })} />
+              <input id="pl-days" type="number" min="1" max={3650} step="1" required value={planForm.durationDays} onChange={(e) => setPlanForm({ ...planForm, durationDays: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="pl-price">Price (₹) *</label>
-              <input id="pl-price" type="number" min="0" required value={planForm.price} onChange={(e) => setPlanForm({ ...planForm, price: e.target.value })} />
+              <input id="pl-price" type="number" min="0" max={7800000} required value={planForm.price} onChange={(e) => setPlanForm({ ...planForm, price: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="pl-cat">Category</label>
@@ -603,11 +606,11 @@ export default function BillingView({
             </div>
             <div className="field">
               <label htmlFor="ex-amt">Amount (₹) *</label>
-              <input id="ex-amt" type="number" min="1" required value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} />
+              <input id="ex-amt" type="number" min="1" max={100000000} required value={expForm.amount} onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })} />
             </div>
             <div className="field">
-              <label htmlFor="ex-date">Date</label>
-              <input id="ex-date" type="date" value={expForm.date} onChange={(e) => setExpForm({ ...expForm, date: e.target.value })} />
+              <label htmlFor="ex-date">Date *</label>
+              <input id="ex-date" type="date" required value={expForm.date} onChange={(e) => setExpForm({ ...expForm, date: e.target.value })} />
             </div>
             <div className="field">
               <label htmlFor="ex-vendor">Vendor</label>

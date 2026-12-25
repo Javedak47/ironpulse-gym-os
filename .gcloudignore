@@ -26,3 +26,6 @@
 /firebase-blueprint.json
 /vite.config.js
 /index.html
+/.gitconfig
+/.local/
+/tests/

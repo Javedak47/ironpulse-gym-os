@@ -8,6 +8,7 @@ import {
   Users
 } from 'lucide-react';
 import {
+  calculateTrainerPayout,
   deriveMemberStatus,
   exportToCsv,
   formatINR,
@@ -44,8 +45,9 @@ export default function ReportsView({
 
   const monthlyTrend = useMemo(() => {
     const months = lastSixMonths();
+    const countable = payments.filter((p) => p.status !== 'refunded');
     return months.map((m) => {
-      const rev = payments
+      const rev = countable
         .filter((p) => monthKey(p.paidDate) === m.key)
         .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
       const exp = expenses
@@ -73,6 +75,7 @@ export default function ReportsView({
   const methodBreakdown = useMemo(() => {
     const map = {};
     for (const p of payments) {
+      if (p.status === 'refunded') continue;
       const k = String(p.method || 'upi').toUpperCase();
       map[k] = (map[k] || 0) + Number(p.totalAmount || 0);
     }
@@ -83,10 +86,11 @@ export default function ReportsView({
   }, [payments]);
 
   const planPopularity = useMemo(() => {
+    const countable = payments.filter((p) => p.status !== 'refunded');
     return plans
       .map((pl) => {
         const count = members.filter((m) => m.planId === pl.id || m.planName === pl.name).length;
-        const revenue = payments
+        const revenue = countable
           .filter((p) => p.planId === pl.id || p.planName === pl.name)
           .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
         return { ...pl, count, revenue };
@@ -105,13 +109,19 @@ export default function ReportsView({
     return Object.values(map).sort((a, b) => b.total - a.total);
   }, [leads]);
 
+  const trainerPayouts = useMemo(
+    () => trainers.map((t) => ({ trainer: t, ...calculateTrainerPayout(t, { plans, members, payments }) })),
+    [trainers, plans, members, payments]
+  );
+
   const totals = useMemo(() => {
-    const revenue = payments.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const countable = payments.filter((p) => p.status !== 'refunded');
+    const revenue = countable.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
     const expense = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-    const gst = payments.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
-    const payroll = trainers.reduce((s, t) => s + Number(t.salary || 0) + Number(t.ptClients || 0) * 1500, 0);
+    const gst = countable.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
+    const payroll = trainerPayouts.reduce((s, row) => s + row.total, 0);
     return { revenue, expense, gst, payroll, profit: revenue - expense };
-  }, [payments, expenses, trainers]);
+  }, [payments, expenses, trainerPayouts]);
 
   const exportExecutiveCsv = () => {
     exportToCsv(
@@ -259,22 +269,22 @@ export default function ReportsView({
                 <tr>
                   <th scope="col">Trainer</th>
                   <th scope="col">Salary</th>
-                  <th scope="col">PT Clients</th>
-                  <th scope="col">Est. Payout</th>
+                  <th scope="col">PT Commission</th>
+                  <th scope="col">Total Payout</th>
                 </tr>
               </thead>
               <tbody>
-                {trainers.map((t) => {
-                  const est = Number(t.salary || 0) + Number(t.ptClients || 0) * 1500;
-                  return (
-                    <tr key={t.id}>
-                      <th scope="row">{t.name}</th>
-                      <td data-label="Salary" className="tabular">{formatINR(t.salary)}</td>
-                      <td data-label="PT Clients" className="tabular">{t.ptClients || 0} ({t.commissionPct}%)</td>
-                      <td data-label="Est. Payout" className="tabular text-ok"><strong>{formatINR(est)}</strong></td>
-                    </tr>
-                  );
-                })}
+                {trainerPayouts.map(({ trainer: t, salary, ptClients, commissionPct, commission, total, source }) => (
+                  <tr key={t.id}>
+                    <th scope="row">{t.name}</th>
+                    <td data-label="Salary" className="tabular">{formatINR(salary)}</td>
+                    <td data-label="PT Commission" className="tabular">
+                      {formatINR(commission)}
+                      <div className="field-hint">{ptClients} PT • {commissionPct}% ({source === 'actual' ? 'Actual' : 'Est.'})</div>
+                    </td>
+                    <td data-label="Total Payout" className="tabular text-ok"><strong>{formatINR(total)}</strong></td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

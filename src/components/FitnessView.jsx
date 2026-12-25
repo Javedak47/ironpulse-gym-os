@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   Dumbbell,
+  Edit2,
   Pause,
   Play,
   Plus,
@@ -23,12 +24,16 @@ export default function FitnessView({
   onDeleteWorkout,
   onSaveDiet,
   onDeleteDiet,
-  onSaveProgress
+  onSaveProgress,
+  onDeleteProgress
 }) {
   const [subTab, setSubTab] = useState('workouts');
   const [woOpen, setWoOpen] = useState(false);
   const [dietOpen, setDietOpen] = useState(false);
   const [progOpen, setProgOpen] = useState(false);
+  const [editingWo, setEditingWo] = useState(null);
+  const [editingDiet, setEditingDiet] = useState(null);
+  const [editingProg, setEditingProg] = useState(null);
 
   const [woForm, setWoForm] = useState({ name: '', goal: 'Muscle Gain', level: 'intermediate', daysPerWeek: 5, assignedTo: '', scheduleText: '' });
   const [dietForm, setDietForm] = useState({ name: '', type: 'veg', goal: 'Fat Loss', calories: 1900, proteinG: 120, carbsG: 200, fatsG: 55, assignedTo: '', mealsText: '' });
@@ -73,28 +78,96 @@ export default function FitnessView({
     [progress, selectedProgMember]
   );
 
+  const openNewWorkout = () => {
+    setEditingWo(null);
+    setWoForm({ name: '', goal: 'Muscle Gain', level: 'intermediate', daysPerWeek: 5, assignedTo: '', scheduleText: '' });
+    setWoOpen(true);
+  };
+
+  const openEditWorkout = (wo) => {
+    setEditingWo(wo);
+    setWoForm({
+      name: wo.name || '',
+      goal: wo.goal || 'Muscle Gain',
+      level: wo.level || 'intermediate',
+      daysPerWeek: wo.daysPerWeek ?? 5,
+      assignedTo: wo.assignedTo || '',
+      scheduleText: wo.scheduleText || ''
+    });
+    setWoOpen(true);
+  };
+
+  const openNewDiet = () => {
+    setEditingDiet(null);
+    setDietForm({ name: '', type: 'veg', goal: 'Fat Loss', calories: 1900, proteinG: 120, carbsG: 200, fatsG: 55, assignedTo: '', mealsText: '' });
+    setDietOpen(true);
+  };
+
+  const openEditDiet = (d) => {
+    setEditingDiet(d);
+    setDietForm({
+      name: d.name || '',
+      type: d.type || 'veg',
+      goal: d.goal || 'Fat Loss',
+      calories: d.calories ?? 1900,
+      proteinG: d.proteinG ?? 120,
+      carbsG: d.carbsG ?? 200,
+      fatsG: d.fatsG ?? 55,
+      assignedTo: d.assignedTo || '',
+      mealsText: d.mealsText || ''
+    });
+    setDietOpen(true);
+  };
+
+  const openNewProg = () => {
+    setEditingProg(null);
+    setProgForm({ memberId: members[0]?.id || '', date: todayISO(), weightKg: 70, heightCm: 174, bodyFatPct: 18, chestIn: 38, waistIn: 32, armsIn: 14, notes: '' });
+    setProgOpen(true);
+  };
+
+  const openEditProg = (l) => {
+    setEditingProg(l);
+    setProgForm({
+      memberId: l.memberId || '',
+      date: l.date || todayISO(),
+      weightKg: l.weightKg ?? 70,
+      heightCm: l.heightCm ?? 170,
+      bodyFatPct: l.bodyFatPct ?? 0,
+      chestIn: l.chestIn ?? 0,
+      waistIn: l.waistIn ?? 0,
+      armsIn: l.armsIn ?? 0,
+      notes: l.notes || ''
+    });
+    setProgOpen(true);
+  };
+
   const submitWorkout = async (e) => {
     e.preventDefault();
-    const ok = await onSaveWorkout({ ...woForm, daysPerWeek: Number(woForm.daysPerWeek || 5), createdAt: new Date().toISOString() });
+    const payload = { ...woForm, daysPerWeek: Math.min(7, Math.max(1, Math.round(Number(woForm.daysPerWeek || 5)))) };
+    if (!editingWo) payload.createdAt = new Date().toISOString();
+    else if (editingWo.createdAt) payload.createdAt = editingWo.createdAt;
+    const ok = await onSaveWorkout(payload, editingWo?.id);
     if (ok) {
       setWoOpen(false);
-      setWoForm({ name: '', goal: 'Muscle Gain', level: 'intermediate', daysPerWeek: 5, assignedTo: '', scheduleText: '' });
+      setEditingWo(null);
     }
   };
 
   const submitDiet = async (e) => {
     e.preventDefault();
-    const ok = await onSaveDiet({
+    const payload = {
       ...dietForm,
-      calories: Number(dietForm.calories || 2000),
-      proteinG: Number(dietForm.proteinG || 100),
-      carbsG: Number(dietForm.carbsG || 200),
-      fatsG: Number(dietForm.fatsG || 60),
-      createdAt: new Date().toISOString()
-    });
+      calories: Number(dietForm.calories || 0),
+      proteinG: Number(dietForm.proteinG || 0),
+      carbsG: Number(dietForm.carbsG || 0),
+      fatsG: Number(dietForm.fatsG || 0)
+    };
+    if (!editingDiet) payload.createdAt = new Date().toISOString();
+    else if (editingDiet.createdAt) payload.createdAt = editingDiet.createdAt;
+    const ok = await onSaveDiet(payload, editingDiet?.id);
     if (ok) {
       setDietOpen(false);
-      setDietForm({ name: '', type: 'veg', goal: 'Fat Loss', calories: 1900, proteinG: 120, carbsG: 200, fatsG: 55, assignedTo: '', mealsText: '' });
+      setEditingDiet(null);
     }
   };
 
@@ -102,21 +175,31 @@ export default function FitnessView({
     e.preventDefault();
     const mem = members.find((m) => m.id === progForm.memberId) || members[0];
     const hm = Number(progForm.heightCm || 170) / 100;
-    const bmi = hm > 0 ? +(Number(progForm.weightKg) / (hm * hm)).toFixed(1) : 0;
-    const ok = await onSaveProgress({
+    const bmi = hm > 0 ? Math.min(200, +(Number(progForm.weightKg) / (hm * hm)).toFixed(1)) : 0;
+    const payload = {
       ...progForm,
-      memberId: mem?.id || 'manual',
-      memberName: mem?.name || 'Member',
+      memberName: editingProg ? editingProg.memberName : (mem?.name || 'Member'),
       weightKg: Number(progForm.weightKg),
-      heightCm: Number(progForm.heightCm),
+      heightCm: Number(progForm.heightCm || 0),
       bodyFatPct: Number(progForm.bodyFatPct || 0),
       chestIn: Number(progForm.chestIn || 0),
       waistIn: Number(progForm.waistIn || 0),
       armsIn: Number(progForm.armsIn || 0),
-      bmi,
-      createdAt: new Date().toISOString()
-    });
-    if (ok) setProgOpen(false);
+      bmi
+    };
+    if (!editingProg) {
+      payload.memberId = mem?.id || 'manual';
+      payload.createdAt = new Date().toISOString();
+    } else {
+      if (editingProg.memberId !== undefined) payload.memberId = editingProg.memberId;
+      else delete payload.memberId;
+      if (editingProg.createdAt) payload.createdAt = editingProg.createdAt;
+    }
+    const ok = await onSaveProgress(payload, editingProg?.id);
+    if (ok) {
+      setProgOpen(false);
+      setEditingProg(null);
+    }
   };
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
@@ -141,11 +224,11 @@ export default function FitnessView({
             </button>
           </div>
           {subTab === 'workouts' ? (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setWoOpen(true)}><Plus size={14} aria-hidden="true" /> Naya Workout</button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={openNewWorkout}><Plus size={14} aria-hidden="true" /> Naya Workout</button>
           ) : subTab === 'diets' ? (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setDietOpen(true)}><Plus size={14} aria-hidden="true" /> Naya Diet Plan</button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={openNewDiet}><Plus size={14} aria-hidden="true" /> Naya Diet Plan</button>
           ) : subTab === 'progress' ? (
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setProgOpen(true)}><Plus size={14} aria-hidden="true" /> Measurement Log</button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={openNewProg}><Plus size={14} aria-hidden="true" /> Measurement Log</button>
           ) : null}
         </div>
       </div>
@@ -164,9 +247,14 @@ export default function FitnessView({
                     <Dumbbell size={17} color="var(--brand)" aria-hidden="true" /> {wo.name}
                   </h3>
                 </div>
-                <button type="button" className="icon-btn" onClick={() => onDeleteWorkout(wo)} aria-label="Delete workout" style={{ color: 'var(--danger)' }}>
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
+                <div className="row-actions">
+                  <button type="button" className="icon-btn" onClick={() => openEditWorkout(wo)} aria-label={`${wo.name} edit karein`}>
+                    <Edit2 size={14} aria-hidden="true" />
+                  </button>
+                  <button type="button" className="icon-btn" onClick={() => onDeleteWorkout(wo)} aria-label={`Delete ${wo.name}`} style={{ color: 'var(--danger)' }}>
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               <pre style={{ margin: 0, padding: 12, borderRadius: 8, background: 'var(--surface-2)', fontSize: '0.82rem', fontFamily: 'var(--font-sans)', whiteSpace: 'pre-wrap' }}>
                 {wo.scheduleText}
@@ -184,16 +272,21 @@ export default function FitnessView({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                 <div>
                   <div style={{ display: 'flex', gap: 6, marginBlockEnd: 6 }}>
-                    <span className={`badge ${d.type === 'veg' ? 'badge-ok' : 'badge-warn'}`}>{d.type.replace('_', ' ')}</span>
+                    <span className={`badge ${d.type === 'veg' ? 'badge-ok' : 'badge-warn'}`}>{String(d.type).replace('_', ' ')}</span>
                     <span className="badge badge-neutral">{d.goal}</span>
                   </div>
                   <h3 style={{ margin: 0, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: 8 }}>
                     <Utensils size={16} color="var(--ok)" aria-hidden="true" /> {d.name}
                   </h3>
                 </div>
-                <button type="button" className="icon-btn" onClick={() => onDeleteDiet(d)} aria-label="Delete diet plan" style={{ color: 'var(--danger)' }}>
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
+                <div className="row-actions">
+                  <button type="button" className="icon-btn" onClick={() => openEditDiet(d)} aria-label={`${d.name} edit karein`}>
+                    <Edit2 size={14} aria-hidden="true" />
+                  </button>
+                  <button type="button" className="icon-btn" onClick={() => onDeleteDiet(d)} aria-label={`Delete ${d.name}`} style={{ color: 'var(--danger)' }}>
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               <div className="chip-row tabular">
                 <span className="badge badge-info">{d.calories} kcal</span>
@@ -235,6 +328,7 @@ export default function FitnessView({
                     <th scope="col">BMI</th>
                     <th scope="col">Waist</th>
                     <th scope="col">Note</th>
+                    <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -246,6 +340,18 @@ export default function FitnessView({
                       <td data-label="BMI" className="tabular">{l.bmi}</td>
                       <td data-label="Waist" className="tabular">{l.waistIn}&quot;</td>
                       <td data-label="Note">{l.notes || '—'}</td>
+                      <td data-label="Actions">
+                        <div className="row-actions">
+                          <button type="button" className="icon-btn" onClick={() => openEditProg(l)} aria-label={`${l.memberName} log edit karein`}>
+                            <Edit2 size={14} aria-hidden="true" />
+                          </button>
+                          {onDeleteProgress ? (
+                            <button type="button" className="icon-btn" onClick={() => onDeleteProgress(l)} aria-label={`${l.memberName} log delete karein`} style={{ color: 'var(--danger)' }}>
+                              <Trash2 size={14} aria-hidden="true" />
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -272,9 +378,9 @@ export default function FitnessView({
               <Calculator size={19} color="var(--brand)" aria-hidden="true" />
             </div>
             <div className="form-grid">
-              <div className="field"><label htmlFor="c-w">Weight (kg)</label><input id="c-w" type="number" value={calc.weightKg} onChange={(e) => setCalc({ ...calc, weightKg: e.target.value })} /></div>
-              <div className="field"><label htmlFor="c-h">Height (cm)</label><input id="c-h" type="number" value={calc.heightCm} onChange={(e) => setCalc({ ...calc, heightCm: e.target.value })} /></div>
-              <div className="field"><label htmlFor="c-a">Age</label><input id="c-a" type="number" value={calc.age} onChange={(e) => setCalc({ ...calc, age: e.target.value })} /></div>
+              <div className="field"><label htmlFor="c-w">Weight (kg)</label><input id="c-w" type="number" min="20" max="400" value={calc.weightKg} onChange={(e) => setCalc({ ...calc, weightKg: e.target.value })} /></div>
+              <div className="field"><label htmlFor="c-h">Height (cm)</label><input id="c-h" type="number" min="80" max="260" value={calc.heightCm} onChange={(e) => setCalc({ ...calc, heightCm: e.target.value })} /></div>
+              <div className="field"><label htmlFor="c-a">Age</label><input id="c-a" type="number" min="10" max="110" value={calc.age} onChange={(e) => setCalc({ ...calc, age: e.target.value })} /></div>
               <div className="field">
                 <label htmlFor="c-g">Gender</label>
                 <select id="c-g" value={calc.gender} onChange={(e) => setCalc({ ...calc, gender: e.target.value })}>
@@ -353,63 +459,66 @@ export default function FitnessView({
       ) : null}
 
       {/* Workout Modal */}
-      <Modal open={woOpen} onClose={() => setWoOpen(false)} title="Naya Workout Split">
+      <Modal open={woOpen} onClose={() => { setWoOpen(false); setEditingWo(null); }} title={editingWo ? 'Workout Edit Karein' : 'Naya Workout Split'}>
         <form onSubmit={submitWorkout}>
           <div className="form-grid">
-            <div className="field span-2"><label htmlFor="wo-name">Plan Name *</label><input id="wo-name" type="text" required value={woForm.name} onChange={(e) => setWoForm({ ...woForm, name: e.target.value })} /></div>
-            <div className="field"><label htmlFor="wo-goal">Goal</label><input id="wo-goal" type="text" value={woForm.goal} onChange={(e) => setWoForm({ ...woForm, goal: e.target.value })} /></div>
+            <div className="field span-2"><label htmlFor="wo-name">Plan Name *</label><input id="wo-name" type="text" required maxLength={120} value={woForm.name} onChange={(e) => setWoForm({ ...woForm, name: e.target.value })} /></div>
+            <div className="field"><label htmlFor="wo-goal">Goal *</label><input id="wo-goal" type="text" required maxLength={80} value={woForm.goal} onChange={(e) => setWoForm({ ...woForm, goal: e.target.value })} /></div>
             <div className="field"><label htmlFor="wo-lvl">Level</label><select id="wo-lvl" value={woForm.level} onChange={(e) => setWoForm({ ...woForm, level: e.target.value })}><option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select></div>
-            <div className="field"><label htmlFor="wo-days">Days / Week</label><input id="wo-days" type="number" min="1" max="7" value={woForm.daysPerWeek} onChange={(e) => setWoForm({ ...woForm, daysPerWeek: e.target.value })} /></div>
-            <div className="field"><label htmlFor="wo-asgn">Assigned Members</label><input id="wo-asgn" type="text" value={woForm.assignedTo} onChange={(e) => setWoForm({ ...woForm, assignedTo: e.target.value })} /></div>
-            <div className="field span-2"><label htmlFor="wo-txt">Exercises &amp; Sets *</label><textarea id="wo-txt" required rows={5} value={woForm.scheduleText} onChange={(e) => setWoForm({ ...woForm, scheduleText: e.target.value })} /></div>
+            <div className="field"><label htmlFor="wo-days">Days / Week</label><input id="wo-days" type="number" min="1" max="7" step="1" value={woForm.daysPerWeek} onChange={(e) => setWoForm({ ...woForm, daysPerWeek: e.target.value })} /></div>
+            <div className="field"><label htmlFor="wo-asgn">Assigned Members</label><input id="wo-asgn" type="text" maxLength={200} value={woForm.assignedTo} onChange={(e) => setWoForm({ ...woForm, assignedTo: e.target.value })} /></div>
+            <div className="field span-2"><label htmlFor="wo-txt">Exercises &amp; Sets *</label><textarea id="wo-txt" required maxLength={1500} rows={5} value={woForm.scheduleText} onChange={(e) => setWoForm({ ...woForm, scheduleText: e.target.value })} /></div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginBlockStart: 16 }}>
-            <button type="button" className="btn" onClick={() => setWoOpen(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Workout</button>
+            <button type="button" className="btn" onClick={() => { setWoOpen(false); setEditingWo(null); }}>Cancel</button>
+            <button type="submit" className="btn btn-primary">{editingWo ? 'Update Workout' : 'Save Workout'}</button>
           </div>
         </form>
       </Modal>
 
       {/* Diet Modal */}
-      <Modal open={dietOpen} onClose={() => setDietOpen(false)} title="Naya Indian Diet Plan">
+      <Modal open={dietOpen} onClose={() => { setDietOpen(false); setEditingDiet(null); }} title={editingDiet ? 'Diet Plan Edit Karein' : 'Naya Indian Diet Plan'}>
         <form onSubmit={submitDiet}>
           <div className="form-grid">
-            <div className="field span-2"><label htmlFor="dt-name">Plan Name *</label><input id="dt-name" type="text" required value={dietForm.name} onChange={(e) => setDietForm({ ...dietForm, name: e.target.value })} /></div>
+            <div className="field span-2"><label htmlFor="dt-name">Plan Name *</label><input id="dt-name" type="text" required maxLength={120} value={dietForm.name} onChange={(e) => setDietForm({ ...dietForm, name: e.target.value })} /></div>
             <div className="field"><label htmlFor="dt-type">Type</label><select id="dt-type" value={dietForm.type} onChange={(e) => setDietForm({ ...dietForm, type: e.target.value })}><option value="veg">Vegetarian</option><option value="non_veg">Non-Veg</option><option value="egg">Eggetarian</option><option value="vegan">Vegan</option></select></div>
-            <div className="field"><label htmlFor="dt-cal">Calories</label><input id="dt-cal" type="number" required value={dietForm.calories} onChange={(e) => setDietForm({ ...dietForm, calories: e.target.value })} /></div>
-            <div className="field"><label htmlFor="dt-p">Protein (g)</label><input id="dt-p" type="number" value={dietForm.proteinG} onChange={(e) => setDietForm({ ...dietForm, proteinG: e.target.value })} /></div>
-            <div className="field"><label htmlFor="dt-c">Carbs (g)</label><input id="dt-c" type="number" value={dietForm.carbsG} onChange={(e) => setDietForm({ ...dietForm, carbsG: e.target.value })} /></div>
-            <div className="field"><label htmlFor="dt-f">Fats (g)</label><input id="dt-f" type="number" value={dietForm.fatsG} onChange={(e) => setDietForm({ ...dietForm, fatsG: e.target.value })} /></div>
-            <div className="field"><label htmlFor="dt-asgn">Assigned To</label><input id="dt-asgn" type="text" value={dietForm.assignedTo} onChange={(e) => setDietForm({ ...dietForm, assignedTo: e.target.value })} /></div>
-            <div className="field span-2"><label htmlFor="dt-meals">Meal Schedule *</label><textarea id="dt-meals" required rows={5} value={dietForm.mealsText} onChange={(e) => setDietForm({ ...dietForm, mealsText: e.target.value })} /></div>
+            <div className="field"><label htmlFor="dt-goal">Goal</label><input id="dt-goal" type="text" maxLength={80} value={dietForm.goal} onChange={(e) => setDietForm({ ...dietForm, goal: e.target.value })} /></div>
+            <div className="field"><label htmlFor="dt-cal">Calories</label><input id="dt-cal" type="number" min="0" max={20000} required value={dietForm.calories} onChange={(e) => setDietForm({ ...dietForm, calories: e.target.value })} /></div>
+            <div className="field"><label htmlFor="dt-p">Protein (g)</label><input id="dt-p" type="number" min="0" max={2000} value={dietForm.proteinG} onChange={(e) => setDietForm({ ...dietForm, proteinG: e.target.value })} /></div>
+            <div className="field"><label htmlFor="dt-c">Carbs (g)</label><input id="dt-c" type="number" min="0" max={2000} value={dietForm.carbsG} onChange={(e) => setDietForm({ ...dietForm, carbsG: e.target.value })} /></div>
+            <div className="field"><label htmlFor="dt-f">Fats (g)</label><input id="dt-f" type="number" min="0" max={1000} value={dietForm.fatsG} onChange={(e) => setDietForm({ ...dietForm, fatsG: e.target.value })} /></div>
+            <div className="field span-2"><label htmlFor="dt-asgn">Assigned To</label><input id="dt-asgn" type="text" maxLength={200} value={dietForm.assignedTo} onChange={(e) => setDietForm({ ...dietForm, assignedTo: e.target.value })} /></div>
+            <div className="field span-2"><label htmlFor="dt-meals">Meal Schedule *</label><textarea id="dt-meals" required maxLength={1500} rows={5} value={dietForm.mealsText} onChange={(e) => setDietForm({ ...dietForm, mealsText: e.target.value })} /></div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginBlockStart: 16 }}>
-            <button type="button" className="btn" onClick={() => setDietOpen(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Diet</button>
+            <button type="button" className="btn" onClick={() => { setDietOpen(false); setEditingDiet(null); }}>Cancel</button>
+            <button type="submit" className="btn btn-primary">{editingDiet ? 'Update Diet' : 'Save Diet'}</button>
           </div>
         </form>
       </Modal>
 
       {/* Progress Modal */}
-      <Modal open={progOpen} onClose={() => setProgOpen(false)} title="Body Measurement Log">
+      <Modal open={progOpen} onClose={() => { setProgOpen(false); setEditingProg(null); }} title={editingProg ? 'Measurement Edit Karein' : 'Body Measurement Log'}>
         <form onSubmit={submitProgress}>
           <div className="form-grid">
             <div className="field">
               <label htmlFor="pr-mem">Member</label>
-              <select id="pr-mem" value={progForm.memberId} onChange={(e) => setProgForm({ ...progForm, memberId: e.target.value })}>
+              <select id="pr-mem" disabled={Boolean(editingProg)} value={progForm.memberId} onChange={(e) => setProgForm({ ...progForm, memberId: e.target.value })}>
                 {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
             </div>
-            <div className="field"><label htmlFor="pr-date">Date</label><input id="pr-date" type="date" value={progForm.date} onChange={(e) => setProgForm({ ...progForm, date: e.target.value })} /></div>
-            <div className="field"><label htmlFor="pr-w">Weight (kg) *</label><input id="pr-w" type="number" step="0.1" required value={progForm.weightKg} onChange={(e) => setProgForm({ ...progForm, weightKg: e.target.value })} /></div>
-            <div className="field"><label htmlFor="pr-h">Height (cm)</label><input id="pr-h" type="number" value={progForm.heightCm} onChange={(e) => setProgForm({ ...progForm, heightCm: e.target.value })} /></div>
-            <div className="field"><label htmlFor="pr-bf">Body Fat %</label><input id="pr-bf" type="number" step="0.1" value={progForm.bodyFatPct} onChange={(e) => setProgForm({ ...progForm, bodyFatPct: e.target.value })} /></div>
-            <div className="field"><label htmlFor="pr-waist">Waist (inch)</label><input id="pr-waist" type="number" step="0.1" value={progForm.waistIn} onChange={(e) => setProgForm({ ...progForm, waistIn: e.target.value })} /></div>
-            <div className="field span-2"><label htmlFor="pr-note">Notes</label><input id="pr-note" type="text" value={progForm.notes} onChange={(e) => setProgForm({ ...progForm, notes: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-date">Date *</label><input id="pr-date" type="date" required value={progForm.date} onChange={(e) => setProgForm({ ...progForm, date: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-w">Weight (kg) *</label><input id="pr-w" type="number" min="1" max={500} step="0.1" required value={progForm.weightKg} onChange={(e) => setProgForm({ ...progForm, weightKg: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-h">Height (cm)</label><input id="pr-h" type="number" min="50" max={300} value={progForm.heightCm} onChange={(e) => setProgForm({ ...progForm, heightCm: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-bf">Body Fat %</label><input id="pr-bf" type="number" min="0" max={100} step="0.1" value={progForm.bodyFatPct} onChange={(e) => setProgForm({ ...progForm, bodyFatPct: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-waist">Waist (inch)</label><input id="pr-waist" type="number" min="0" max={200} step="0.1" value={progForm.waistIn} onChange={(e) => setProgForm({ ...progForm, waistIn: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-chest">Chest (inch)</label><input id="pr-chest" type="number" min="0" max={200} step="0.1" value={progForm.chestIn} onChange={(e) => setProgForm({ ...progForm, chestIn: e.target.value })} /></div>
+            <div className="field"><label htmlFor="pr-arms">Arms (inch)</label><input id="pr-arms" type="number" min="0" max={200} step="0.1" value={progForm.armsIn} onChange={(e) => setProgForm({ ...progForm, armsIn: e.target.value })} /></div>
+            <div className="field span-2"><label htmlFor="pr-note">Notes</label><input id="pr-note" type="text" maxLength={300} value={progForm.notes} onChange={(e) => setProgForm({ ...progForm, notes: e.target.value })} /></div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginBlockStart: 16 }}>
-            <button type="button" className="btn" onClick={() => setProgOpen(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Measurement</button>
+            <button type="button" className="btn" onClick={() => { setProgOpen(false); setEditingProg(null); }}>Cancel</button>
+            <button type="submit" className="btn btn-primary">{editingProg ? 'Update Measurement' : 'Save Measurement'}</button>
           </div>
         </form>
       </Modal>

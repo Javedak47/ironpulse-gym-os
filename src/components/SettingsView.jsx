@@ -22,9 +22,13 @@ export default function SettingsView({
     e.preventDefault();
     await onSaveGym({
       ...form,
+      phone: String(form.phone || '').trim(),
+      upiId: String(form.upiId || '').trim(),
+      gstin: String(form.gstin || '').trim().toUpperCase(),
+      currency: String(form.currency || 'INR').trim().toUpperCase() || 'INR',
       gstRate: Number(form.gstRate ?? 18),
       graceDays: Number(form.graceDays ?? 3),
-      autoFreezeDays: Number(form.autoFreezeDays ?? 7),
+      autoFreezeDays: Math.max(1, Number(form.autoFreezeDays || 7)),
       updatedAt: new Date().toISOString()
     });
   };
@@ -49,15 +53,15 @@ export default function SettingsView({
           </div>
           <div className="field">
             <label htmlFor="st-phone">Reception Phone</label>
-            <input id="st-phone" type="tel" maxLength={30} value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+            <input id="st-phone" type="tel" maxLength={30} pattern="[0-9+() -]*[0-9][0-9+() -]*" title="Valid phone number (digits, +, -, spaces)" value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
           </div>
           <div className="field">
             <label htmlFor="st-gstin">GSTIN Number</label>
-            <input id="st-gstin" type="text" maxLength={30} value={form.gstin || ''} onChange={(e) => setForm({ ...form, gstin: e.target.value })} />
+            <input id="st-gstin" type="text" maxLength={15} pattern="[0-9]{2}[A-Za-z]{5}[0-9]{4}[A-Za-z][1-9A-Za-z]Z[0-9A-Za-z]" title="15-character Indian GSTIN (e.g. 07AABCI1234F1Z5)" placeholder="07AABCI1234F1Z5" value={form.gstin || ''} onChange={(e) => setForm({ ...form, gstin: e.target.value.toUpperCase() })} />
           </div>
           <div className="field">
             <label htmlFor="st-upi">UPI ID (Invoice Scan-to-Pay QR)</label>
-            <input id="st-upi" type="text" maxLength={100} placeholder="gymname@upi" value={form.upiId || ''} onChange={(e) => setForm({ ...form, upiId: e.target.value })} />
+            <input id="st-upi" type="text" maxLength={100} pattern="[a-zA-Z0-9._-]+@[a-zA-Z0-9]+" title="Valid UPI ID (e.g. gymname@upi)" placeholder="gymname@upi" value={form.upiId || ''} onChange={(e) => setForm({ ...form, upiId: e.target.value })} />
           </div>
           <div className="field">
             <label htmlFor="st-upiname">UPI Payee Name</label>
@@ -88,8 +92,8 @@ export default function SettingsView({
             <input id="st-grace" type="number" min="0" max="30" step="1" value={form.graceDays ?? 3} onChange={(e) => setForm({ ...form, graceDays: e.target.value })} />
           </div>
           <div className="field">
-            <label htmlFor="st-freeze">Auto-Freeze After (Days Overdue)</label>
-            <input id="st-freeze" type="number" min="1" max="60" step="1" value={form.autoFreezeDays ?? 7} onChange={(e) => setForm({ ...form, autoFreezeDays: e.target.value })} />
+            <label htmlFor="st-freeze">Auto-Freeze After (Days Overdue) *</label>
+            <input id="st-freeze" type="number" min="1" max="60" step="1" required value={form.autoFreezeDays ?? 7} onChange={(e) => setForm({ ...form, autoFreezeDays: e.target.value })} />
           </div>
           <div className="field span-2">
             <label className="checkbox-row">
