@@ -26,6 +26,7 @@ import {
   QrCode,
   ReceiptIndianRupee,
   Settings,
+  Sparkles,
   Sun,
   Users,
   X
@@ -50,16 +51,24 @@ import {
   nextMemberCode,
   todayISO
 } from './lib/automation.js';
+import {
+  auditDuplicates,
+  decodeConciergePayload,
+  findDuplicateMatch,
+  phoneKey10
+} from './lib/aiAgent.js';
 import { buildSeedData } from './lib/seedData.js';
 import DashboardView from './components/DashboardView.jsx';
 import MembersView from './components/MembersView.jsx';
 import AttendanceView from './components/AttendanceView.jsx';
 import BillingView from './components/BillingView.jsx';
 import AutomationsView from './components/AutomationsView.jsx';
+import AiAgentView from './components/AiAgentView.jsx';
 import FitnessView from './components/FitnessView.jsx';
 import OperationsView from './components/OperationsView.jsx';
 import ReportsView from './components/ReportsView.jsx';
 import MemberPortalView from './components/MemberPortalView.jsx';
+import PublicAgentView from './components/PublicAgentView.jsx';
 import SettingsView from './components/SettingsView.jsx';
 
 const NAV_GROUPS = [
@@ -74,6 +83,7 @@ const NAV_GROUPS = [
   {
     label: 'Growth & Automation',
     items: [
+      { id: 'ai_agent', label: 'AI Client Agent', sub: 'Client chat, alerts, onboarding & duplicate shield', icon: Sparkles },
       { id: 'automations', label: 'Automation & Broadcast', sub: 'WhatsApp rules, campaigns & outbox', icon: Bot },
       { id: 'billing', label: 'Plans & GST Billing', sub: 'UPI QR invoices, payments aur kharch', icon: ReceiptIndianRupee },
       { id: 'reports', label: 'Reports & Analytics', sub: '6-month P&L, churn & trainer payout', icon: BarChart3 },
@@ -122,8 +132,23 @@ export default function App() {
       return { snapshot: null, error: 'Member Portal link read nahi ho saka.' };
     }
   });
+  const [agentState] = useState(() => {
+    try {
+      const token = new URLSearchParams(window.location.search).get('agent');
+      if (!token) return { snapshot: null, error: '' };
+      const decoded = decodeConciergePayload(token);
+      if (!decoded) {
+        return { snapshot: null, error: 'Invalid ya corrupted AI Receptionist link hai. Gym se naya link maangein.' };
+      }
+      return { snapshot: decoded, error: '' };
+    } catch {
+      return { snapshot: null, error: 'AI Receptionist link read nahi ho saka.' };
+    }
+  });
   const [portalSnapshot, setPortalSnapshot] = useState(portalState.snapshot);
   const [portalError, setPortalError] = useState(portalState.error);
+  const [publicAgentSnapshot, setPublicAgentSnapshot] = useState(agentState.snapshot);
+  const [agentError, setAgentError] = useState(agentState.error);
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authFallbackUrl, setAuthFallbackUrl] = useState('');
@@ -655,33 +680,120 @@ export default function App() {
     }
   };
 
-  const handleQueueCampaign = async (logs = []) => {
+  const handleSmartUpsertLead = useCallback(
+    async (leadPayload, existingId = null) => {
+      const u = await requireAuth();
+      if (!u) return false;
+      const dup = findDuplicateMatch({
+        phone: leadPayload.phone,
+        name: leadPayload.name,
+        excludeLeadId: existingId || '',
+        members: activeData.members,
+        leads: activeData.leads
+      });
+      if (dup.isDuplicate && dup.kind === 'member') {
+        toast(`Duplicate roka gaya: ${dup.reason}`, 'err');
+        return false;
+      }
+      if (dup.isDuplicate && dup.kind === 'lead' && !existingId) {
+        const existing = dup.record;
+        const nextStage = existing.stage === 'converted' ? 'converted' : leadPayload.stage || existing.stage || 'trial_booked';
+        const merged = {
+          ...leadPayload,
+          stage: nextStage,
+          notes: leadPayload.notes || existing.notes || ''
+        };
+        if (existing.createdAt) merged.createdAt = existing.createdAt;
+        return saveDoc('leads', merged, existing.id, `Duplicate lead nahi banaya — "${existing.name}" update ho gayi!`);
+      }
+      const cleanPayload = { ...leadPayload };
+      if (!existingId && !cleanPayload.createdAt) cleanPayload.createdAt = new Date().toISOString();
+      return saveDoc('leads', cleanPayload, existingId, existingId ? 'Lead update ho gaya!' : 'Nayi lead save ho gayi!');
+    },
+    [requireAuth, activeData.members, activeData.leads, saveDoc, toast]
+  );
+
+  const handleQueueAiOutreach = async (logs = [], membersToFreeze = []) => {
     const u = await requireAuth();
-    if (!u || !logs.length) return false;
-    try {
-      const batch = writeBatch(db);
-      for (const log of logs.slice(0, 100)) {
-        batch.set(doc(collection(db, 'automationLogs')), {
+    if (!u || (!logs.length && !membersToFreeze.length)) return false;
+    const today = todayISO();
+    const seen = new Set(
+      activeData.automationLogs
+        .filter((l) => String(l.triggeredAt || '').slice(0, 10) === today)
+        .map((l) => `${l.ruleId || ''}:${phoneKey10(l.phone) || l.targetId || ''}`)
+    );
+
+    const ops = [];
+    let skipped = 0;
+    for (const log of logs) {
+      const k = `${log.ruleId || ''}:${phoneKey10(log.phone) || log.targetId || ''}`;
+      if (seen.has(k)) {
+        skipped += 1;
+        continue;
+      }
+      seen.add(k);
+      ops.push((b) =>
+        b.set(doc(collection(db, 'automationLogs')), {
           ...log,
           status: 'queued',
           sentAt: '',
           ownerId: u.uid
-        });
+        })
+      );
+    }
+    const nowIso = new Date().toISOString();
+    for (const memberId of new Set(membersToFreeze)) {
+      ops.push((b) => b.update(doc(db, 'members', memberId), { status: 'frozen', updatedAt: nowIso }));
+    }
+    if (!ops.length) {
+      toast('Koi naya unique message nahi — duplicates block kar diye gaye!', 'ok');
+      return true;
+    }
+    try {
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        for (const apply of ops.slice(i, i + 450)) apply(batch);
+        await batch.commit();
       }
-      await batch.commit();
-      toast(`${Math.min(logs.length, 100)} WhatsApp campaign messages outbox mein queue ho gaye!`, 'ok');
+      toast(
+        `${ops.length - new Set(membersToFreeze).size} unique AI messages queue ho gaye${skipped ? ` (${skipped} duplicates blocked)` : ''}!`,
+        'ok'
+      );
       return true;
     } catch (err) {
-      toast('Campaign queue save nahi ho saka.', 'err');
+      toast('AI outreach queue save nahi ho saka.', 'err');
       handleFirestoreError(err, OperationType.WRITE, 'automationLogs');
       return false;
     }
   };
 
+  const handleQueueCampaign = async (logs = []) => handleQueueAiOutreach(logs, []);
+
   const navigate = (nextPage) => {
     setPage(nextPage);
     if (drawerRef.current?.open) drawerRef.current.close();
   };
+
+  if (publicAgentSnapshot) {
+    return (
+      <>
+        <PublicAgentView
+          snapshot={publicAgentSnapshot}
+          onExit={() => {
+            setPublicAgentSnapshot(null);
+            if (window.location.search.includes('agent=')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+        />
+        <div className="toast-region" aria-live="polite" aria-atomic="true">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>{t.text}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
 
   if (portalSnapshot) {
     return (
@@ -707,6 +819,11 @@ export default function App() {
   }
 
   const queuedCount = activeData.automationLogs.filter((l) => l.status === 'queued').length;
+  const dupIssuesCount = auditDuplicates({
+    members: activeData.members,
+    leads: activeData.leads,
+    automationLogs: activeData.automationLogs
+  }).totalIssues;
   const activeNav = FLAT_NAV.find((n) => n.id === page) || FLAT_NAV[0];
 
   const renderSidebarInner = (isDrawer = false) => (
@@ -743,6 +860,9 @@ export default function App() {
                       <span>{item.label}</span>
                       {item.id === 'automations' && queuedCount > 0 ? (
                         <span className="nav-badge">{queuedCount}</span>
+                      ) : null}
+                      {item.id === 'ai_agent' && dupIssuesCount > 0 ? (
+                        <span className="nav-badge">{dupIssuesCount}</span>
                       ) : null}
                     </button>
                   </li>
@@ -835,6 +955,24 @@ export default function App() {
             </div>
           ) : null}
 
+          {agentError ? (
+            <div className="auth-banner no-print" role="alert">
+              <span>{agentError}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setAgentError('');
+                  if (window.location.search.includes('agent=')) {
+                    window.history.replaceState({}, '', window.location.pathname);
+                  }
+                }}
+              >
+                Band Karein
+              </button>
+            </div>
+          ) : null}
+
           {authReady && !user ? (
             <div className="preview-banner no-print">
               <span>
@@ -912,7 +1050,7 @@ export default function App() {
                   m.status === 'frozen' ? `${m.name} resume ho gaye!` : `${m.name} freeze ho gaye.`
                 )
               }
-              onSaveLead={(payload, id) => saveDoc('leads', payload, id, id ? 'Lead update ho gaya!' : 'Nayi lead save ho gayi!')}
+              onSaveLead={(payload, id) => handleSmartUpsertLead(payload, id)}
               onDeleteLead={(l) => removeDoc('leads', l, l.name)}
               onConvertLead={handleConvertLead}
               onOpenPortal={(snap) => setPortalSnapshot(snap)}
@@ -954,6 +1092,29 @@ export default function App() {
               leads={activeData.leads}
               trainers={activeData.trainers}
               attendance={activeData.attendance}
+            />
+          ) : null}
+
+          {page === 'ai_agent' ? (
+            <AiAgentView
+              gym={activeGym}
+              members={activeData.members}
+              leads={activeData.leads}
+              plans={activeData.plans}
+              classes={activeData.classes}
+              trainers={activeData.trainers}
+              diets={activeData.diets}
+              products={activeData.products}
+              equipment={activeData.equipment}
+              payments={activeData.payments}
+              automations={activeData.automations}
+              automationLogs={activeData.automationLogs}
+              onUpsertLead={(payload) => handleSmartUpsertLead(payload, null)}
+              onDeleteLead={(l) => removeDoc('leads', l, l.name)}
+              onMarkLeadConverted={(l) => saveDoc('leads', { stage: 'converted' }, l.id, `${l.name} converted mark ho gaya (duplicate cleared)!`)}
+              onQueueOutreach={handleQueueAiOutreach}
+              onOpenPublicAgent={(snap) => setPublicAgentSnapshot(snap)}
+              onToast={toast}
             />
           ) : null}
 

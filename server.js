@@ -54,8 +54,97 @@ app.get('/api/health', (_req, res) => {
     status: 'ok',
     service: 'ironpulse-gym-os',
     cloudConfigured: Boolean(firebaseConfig?.firestoreDatabaseId),
+    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    whatsappAutoSend: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID),
     time: new Date().toISOString()
   });
+});
+
+// Simple per-IP rate limit for optional public AI concierge endpoint
+const aiRateBuckets = new Map();
+function allowAiRequest(ip) {
+  const now = Date.now();
+  const windowMs = 60000;
+  const maxReqs = 20;
+  const recent = (aiRateBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= maxReqs) return false;
+  recent.push(now);
+  aiRateBuckets.set(ip, recent);
+  if (aiRateBuckets.size > 500) {
+    for (const [k, v] of aiRateBuckets.entries()) {
+      if (!v.length || now - v[v.length - 1] > windowMs) aiRateBuckets.delete(k);
+    }
+  }
+  return true;
+}
+
+// Optional live Gemini Helium endpoint (falls back cleanly to built-in Hinglish Sales AI when key is unset)
+app.post('/api/ai-agent/chat', async (req, res) => {
+  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+  if (!allowAiRequest(ip)) {
+    return res.status(429).json({ error: 'Too many chat requests. Please wait a minute.' });
+  }
+
+  const message = String(req.body?.message || '').trim().slice(0, 800);
+  if (!message) {
+    return res.status(400).json({ error: 'Message is required.' });
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({ mode: 'local_fallback', reply: null });
+  }
+
+  const snap = req.body?.publicSnapshot && typeof req.body.publicSnapshot === 'object' ? req.body.publicSnapshot : {};
+  const plansText = Array.isArray(snap.plans)
+    ? snap.plans.slice(0, 6).map((p) => `${p.name}: Rs ${p.price}/${p.durationDays}d`).join('; ')
+    : '';
+  const systemInstruction =
+    `You are the friendly Hinglish AI Receptionist for ${String(snap.gymName || 'IronPulse Fitness Studio').slice(0, 80)}. ` +
+    `Timings: ${String(snap.openTime || '05:30')}-${String(snap.closeTime || '22:30')}. ` +
+    `City/Address: ${String(snap.city || snap.address || '')}. Plans: ${plansText}. ` +
+    `Keep replies concise (3-5 lines max) in warm Hinglish. Always guide new visitors toward booking a Free Trial by asking for Name, 10-digit Phone, Goal, and preferred slot. Never promise fake discounts or invent prices.`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const resp = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify({
+        model: 'gemini-helium',
+        system_instruction: systemInstruction,
+        input: message
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      return res.json({ mode: 'local_fallback', reply: null });
+    }
+    const data = await resp.json();
+    let replyText = '';
+    if (typeof data?.output_text === 'string' && data.output_text.trim()) {
+      replyText = data.output_text.trim();
+    } else if (Array.isArray(data?.steps)) {
+      const modelSteps = data.steps.filter((s) => s.type === 'model_output');
+      const last = modelSteps[modelSteps.length - 1];
+      if (Array.isArray(last?.content)) {
+        replyText = last.content
+          .filter((c) => c.type === 'text' && typeof c.text === 'string')
+          .map((c) => c.text)
+          .join('')
+          .trim();
+      }
+    }
+    if (!replyText) return res.json({ mode: 'local_fallback', reply: null });
+    return res.json({ mode: 'gemini', reply: replyText.slice(0, 1200) });
+  } catch {
+    return res.json({ mode: 'local_fallback', reply: null });
+  }
 });
 
 // Authenticated automation digest endpoint using Firebase Admin SDK

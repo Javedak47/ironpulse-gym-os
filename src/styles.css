@@ -1609,3 +1609,75 @@ dialog.nav-drawer::backdrop {
   min-block-size: 4px;
 }
 
+/* ==================== AI CLIENT AGENT CHAT ==================== */
+.agent-chat-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  block-size: min(560px, 68dvh);
+  min-block-size: 380px;
+}
+
+.agent-messages {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.agent-bubble {
+  max-inline-size: min(86%, 540px);
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 0.9rem;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.agent-bubble.bot {
+  align-self: flex-start;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 4px;
+}
+
+.agent-bubble.user {
+  align-self: flex-end;
+  background: var(--brand);
+  color: #fff;
+  border-bottom-right-radius: 4px;
+}
+
+.agent-bubble-meta {
+  display: block;
+  margin-block-start: 4px;
+  font-size: 0.72rem;
+  opacity: 0.72;
+}
+
+.agent-composer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.agent-composer input {
+  flex: 1;
+  min-block-size: 42px;
+}
+
+.agent-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block-start: 8px;
+}
+
+

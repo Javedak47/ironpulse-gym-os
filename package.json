@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server.js",
-    "test": "node --test tests/business-logic.test.js",
+    "test": "node --test tests/business-logic.test.js tests/ai-agent.test.js",
     "lint:rules": "eslint firestore.rules"
   },
   "dependencies": {
