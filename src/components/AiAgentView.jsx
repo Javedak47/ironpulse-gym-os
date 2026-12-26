@@ -58,6 +58,7 @@ export default function AiAgentView({
   payments = [],
   automations = [],
   automationLogs = [],
+  serverCapabilities = {},
   onUpsertLead,
   onDeleteLead,
   onMarkLeadConverted,
@@ -68,16 +69,14 @@ export default function AiAgentView({
   const [subTab, setSubTab] = useState('chat');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [savedMsgIds, setSavedMsgIds] = useState({});
   const [clientState, setClientState] = useState({ name: '', phone: '', goal: '', slot: '' });
   const [messages, setMessages] = useState(() => [
     {
       id: 'welcome',
+      isWelcome: true,
       role: 'bot',
-      text:
-        `Namaste! Main **${gym?.name || 'IronPulse Fitness Studio'}** ka AI Client & Alert Agent hoon.\n` +
-        `• Client se natural Hinglish mein baat karke **Free Trial** book kar sakta hoon.\n` +
-        `• **New Member onboarding** aur **sabhi alerts** duplicate-free handle karta hoon.\n` +
-        `• Har save par **Duplicate Shield** phone match check karta hai.`,
+      text: '',
       source: 'IronPulse Sales AI'
     }
   ]);
@@ -116,6 +115,10 @@ export default function AiAgentView({
     if (!text || busy) return;
     setInput('');
     const userMsg = { id: `u-${Date.now()}`, role: 'user', text };
+    const history = messages
+      .filter((m) => !m.isWelcome)
+      .slice(-6)
+      .map((m) => ({ role: m.role, text: m.text }));
     setMessages((prev) => [...prev, userMsg]);
     setBusy(true);
 
@@ -137,6 +140,7 @@ export default function AiAgentView({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: text,
+            history,
             publicSnapshot,
             clientState: localRes.clientState
           })
@@ -263,19 +267,35 @@ export default function AiAgentView({
 
             <div className="agent-chat-shell">
               <div className="agent-messages" aria-live="polite" aria-label="AI Agent conversation">
-                {messages.map((m) => (
+                {messages.map((m) => {
+                  const displayText = m.isWelcome
+                    ? `Namaste! Main **${gym?.name || 'My Gym'}** ka AI Client & Alert Agent hoon.\n` +
+                      `• Client se natural Hinglish mein baat karke **Free Trial** book kar sakta hoon.\n` +
+                      `• **New Member onboarding** aur **sabhi alerts** duplicate-free handle karta hoon.\n` +
+                      `• Har save par **Duplicate Shield** phone match check karta hai.`
+                    : m.text;
+                  const isSaved = Boolean(savedMsgIds[m.id]);
+                  return (
                   <div key={m.id} className={`agent-bubble ${m.role}`}>
-                    <div>{renderSafeRichText(m.text)}</div>
+                    <div>{renderSafeRichText(displayText)}</div>
                     {m.role === 'bot' && (m.action || m.whatsappUrl) ? (
                       <div className="agent-actions-bar">
                         {m.action?.type === 'save_lead' || m.action?.type === 'update_lead' ? (
                           <button
                             type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => onUpsertLead?.(m.action.leadPayload)}
+                            className={`btn btn-sm ${isSaved ? '' : 'btn-primary'}`}
+                            disabled={isSaved}
+                            onClick={async () => {
+                              const ok = await onUpsertLead?.(m.action.leadPayload);
+                              if (ok) setSavedMsgIds((prev) => ({ ...prev, [m.id]: true }));
+                            }}
                           >
-                            <UserPlus size={14} aria-hidden="true" />
-                            {m.action.type === 'update_lead' ? 'Existing Lead Update' : 'CRM mein Save Karein'}
+                            {isSaved ? <CheckCircle2 size={14} aria-hidden="true" /> : <UserPlus size={14} aria-hidden="true" />}
+                            {isSaved
+                              ? 'Saved ✓'
+                              : m.action.type === 'update_lead'
+                                ? 'Existing Lead Update'
+                                : 'CRM mein Save Karein'}
                           </button>
                         ) : null}
                         {m.action?.type === 'open_alerts' ? (
@@ -292,7 +312,8 @@ export default function AiAgentView({
                     ) : null}
                     {m.source ? <span className="agent-bubble-meta">{m.source}</span> : null}
                   </div>
-                ))}
+                  );
+                })}
                 {busy ? <div className="agent-bubble bot">Soch raha hoon...</div> : null}
                 <div ref={msgEndRef} />
               </div>
@@ -562,6 +583,24 @@ export default function AiAgentView({
               </ul>
             )}
           </div>
+
+          {dupAudit.memberDuplicates?.length ? (
+            <div className="panel" style={{ gridColumn: '1 / -1' }}>
+              <h2 className="panel-title" style={{ marginBlockEnd: 8 }}>Duplicate Members (Same 10-Digit Phone)</h2>
+              <ul className="alert-list">
+                {dupAudit.memberDuplicates.map((g) => (
+                  <li key={g.phoneKey} className="alert-item" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                    <strong>Phone Key: {g.phoneKey} ({g.items.length} members)</strong>
+                    {g.items.map((m) => (
+                      <div key={m.id} className="field-hint">
+                        {m.name} ({m.code || 'Member'}) — {m.planName || 'Plan'} ({m.phone})
+                      </div>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -572,6 +611,11 @@ export default function AiAgentView({
             <p className="field-hint" style={{ marginBlockEnd: 12 }}>
               Naye clients is link par click karke AI Agent se plans, timing, diet aur free trial booking par baat kar sakte hain. Is link mein <strong>koi member/payment PII nahi</strong> hota — sirf public gym info hoti hai.
             </p>
+            {!publicSnapshot.phone ? (
+              <div className="auth-banner" role="alert" style={{ marginBlockEnd: 12 }}>
+                <span>Gym WhatsApp / Phone number abhi set nahi hai. Link share karne se pehle <strong>Settings</strong> mein WhatsApp number save karein taaki trial booking confirm ho sake.</span>
+              </div>
+            ) : null}
             <div className="upi-pay-box">
               <div className="upi-qr-frame">
                 <QrCodeImg value={publicAgentUrl} size={136} alt="Public AI Receptionist QR Code" />
@@ -596,7 +640,7 @@ export default function AiAgentView({
                   </button>
                   <a
                     className="btn btn-whatsapp btn-sm"
-                    href={buildWhatsAppUrl('', `Namaste! ${gym?.name || 'IronPulse'} ke plans, diet aur FREE Trial slot ke liye hamare AI Assistant se baat karein: ${publicAgentUrl}`)}
+                    href={buildWhatsAppUrl('', `Namaste! ${gym?.name || 'Our gym'} ke plans, diet aur FREE Trial slot ke liye hamare AI Assistant se baat karein: ${publicAgentUrl}`)}
                     target="_blank"
                     rel="noopener noreferrer"
                   >
@@ -620,16 +664,28 @@ export default function AiAgentView({
               <li className="alert-item">
                 <div>
                   <strong>Gemini Helium LLM Upgrade</strong>
-                  <span>Server par <code>GEMINI_API_KEY</code> set hone par natural AI auto-ON hota hai</span>
+                  <span>
+                    {serverCapabilities?.aiConfigured
+                      ? 'Server par GEMINI_API_KEY active hai — multi-turn Hinglish AI live chal raha hai'
+                      : 'Server par GEMINI_API_KEY set hone par natural AI auto-ON hota hai'}
+                  </span>
                 </div>
-                <span className="badge badge-neutral">Optional</span>
+                <span className={`badge ${serverCapabilities?.aiConfigured ? 'badge-ok' : 'badge-neutral'}`}>
+                  {serverCapabilities?.aiConfigured ? 'Live' : 'Optional'}
+                </span>
               </li>
               <li className="alert-item">
                 <div>
                   <strong>WhatsApp Delivery Mode</strong>
-                  <span>Abhi 1-click <code>wa.me</code> outbox active hai (24×7 auto-reply ke liye Meta Cloud API keys chahiye)</span>
+                  <span>
+                    {serverCapabilities?.whatsappAutoSend
+                      ? 'Meta WhatsApp Cloud API connected — 24×7 auto-reply & direct send active'
+                      : 'Abhi 1-click wa.me outbox active hai (24×7 auto-reply ke liye Meta Cloud API keys chahiye)'}
+                  </span>
                 </div>
-                <span className="badge badge-warn">1-Click</span>
+                <span className={`badge ${serverCapabilities?.whatsappAutoSend ? 'badge-ok' : 'badge-warn'}`}>
+                  {serverCapabilities?.whatsappAutoSend ? 'Cloud API Live' : '1-Click'}
+                </span>
               </li>
             </ul>
           </div>

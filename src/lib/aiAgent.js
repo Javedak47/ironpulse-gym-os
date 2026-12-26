@@ -29,7 +29,9 @@ export function phoneKey10(phone) {
 
 export function extractPhoneFromText(text) {
   const s = String(text || '');
-  const match = s.match(/(?:\+?91[\s-]*)?0?[6-9]\d{4}[\s-]?\d{5}\b|\b\d{10,12}\b/);
+  const match = s.match(
+    /(?:\+?91[\s-]*)?0?[6-9]\d{2}[\s-]?\d{3}[\s-]?\d{4}\b|(?:\+?91[\s-]*)?0?[6-9]\d{4}[\s-]?\d{5}\b|\b\d{10,12}\b/
+  );
   if (!match) return '';
   return phoneKey10(match[0]);
 }
@@ -87,6 +89,23 @@ export function extractSlotFromText(text) {
         : '';
   const parts = [dayLabel, timeMatch ? timeMatch[1].toUpperCase() : todLabel].filter(Boolean);
   return parts.join(' ');
+}
+
+export function nextTrialDateISO(slot = '', today = todayISO()) {
+  const lower = String(slot || '').toLowerCase();
+  if (/tomorrow|kal/.test(lower)) return addDaysISO(today, 1);
+  if (/today|aaj/.test(lower)) return today;
+  const baseDow = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+  if (/monday|mon\b/.test(lower)) {
+    const offset = ((1 - baseDow + 7) % 7) || 7;
+    return addDaysISO(today, offset);
+  }
+  if (/weekend|saturday|sunday|sat\b|sun\b/.test(lower)) {
+    const target = /sunday|sun\b/.test(lower) ? 0 : 6;
+    const offset = (target - baseDow + 7) % 7;
+    return addDaysISO(today, offset === 0 ? 0 : offset);
+  }
+  return today;
 }
 
 export function findDuplicateMatch({ phone = '', name = '', excludeLeadId = '', members = [], leads = [] } = {}) {
@@ -159,6 +178,21 @@ export function auditDuplicates({ members = [], leads = [], automationLogs = [],
     }
   }
 
+  // 1b. Duplicate phones among members (safety net for imports/legacy records)
+  const membersByPhone = new Map();
+  for (const m of members) {
+    const k = phoneKey10(m?.phone);
+    if (!k) continue;
+    if (!membersByPhone.has(k)) membersByPhone.set(k, []);
+    membersByPhone.get(k).push(m);
+  }
+  const memberDuplicates = [];
+  for (const [phoneKey, items] of membersByPhone.entries()) {
+    if (items.length > 1) {
+      memberDuplicates.push({ phoneKey, items });
+    }
+  }
+
   // 2. Active/existing leads whose phone already exists in members
   const memberByPhone = new Map();
   for (const m of members) {
@@ -191,9 +225,10 @@ export function auditDuplicates({ members = [], leads = [], automationLogs = [],
 
   return {
     leadDuplicates,
+    memberDuplicates,
     leadMatchesMember,
     logDuplicates,
-    totalIssues: leadDuplicates.length + leadMatchesMember.length + logDuplicates.length
+    totalIssues: leadDuplicates.length + memberDuplicates.length + leadMatchesMember.length + logDuplicates.length
   };
 }
 
@@ -479,7 +514,10 @@ export function buildSmartAgentReply({
   }
 
   // 2. If phone matches an existing ACTIVE/KNOWN member (Admin mode)
-  if (!hasPublicOnly && dup.isDuplicate && dup.kind === 'member' && foundPhone) {
+  // Fires on current message phone OR when visitor tries to book a trial / ask membership help using a previously shared member phone
+  const wantsMemberOrBooking =
+    Boolean(foundPhone) || intent === 'trial' || intent === 'membership_help' || Boolean(foundSlot);
+  if (!hasPublicOnly && dup.isDuplicate && dup.kind === 'member' && wantsMemberOrBooking) {
     const m = dup.record;
     const st = deriveMemberStatus(m, today);
     const dueTxt = Number(m.dueAmount) > 0 ? ` Pending due: ${formatINR(m.dueAmount)}.` : '';
@@ -508,9 +546,7 @@ export function buildSmartAgentReply({
       phone: nextClient.phone,
       source: hasPublicOnly ? 'whatsapp' : 'walk-in',
       interest: goal,
-      trialDate: /tomorrow|kal/i.test(slot)
-        ? addDaysISO(today, 1)
-        : today,
+      trialDate: nextTrialDateISO(slot, today),
       followUpDate: today,
       stage: 'trial_booked',
       notes: `AI Agent booked: ${slot}`

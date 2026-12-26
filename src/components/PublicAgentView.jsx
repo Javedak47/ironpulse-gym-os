@@ -68,11 +68,13 @@ export default function PublicAgentView({ snapshot, onExit }) {
       let reply = localRes.reply;
 
       try {
+        const history = messages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
         const res = await fetch('/api/ai-agent/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message: text,
+            history,
             publicSnapshot: snapshot,
             clientState: localRes.clientState
           })
@@ -88,7 +90,7 @@ export default function PublicAgentView({ snapshot, onExit }) {
       setClientState(localRes.clientState);
       setMessages((prev) => [
         ...prev,
-        { id: `b-${Date.now() + 1}`, role: 'bot', text: reply, whatsappUrl: localRes.whatsappUrl }
+        { id: `b-${Date.now() + 1}`, role: 'bot', text: reply, whatsappUrl: snapshot.phone ? localRes.whatsappUrl : '' }
       ]);
       setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 40);
     } finally {

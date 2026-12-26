@@ -141,7 +141,7 @@ function getClientIp(req) {
 }
 
 // Helper: call Gemini Helium Interactions API with concise Hinglish sales prompt
-async function callGeminiChat({ message, history = [], publicSnapshot = {} }) {
+async function callGeminiChat({ message, history = [], publicSnapshot = {}, clientState = {} }) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
 
@@ -155,19 +155,46 @@ async function callGeminiChat({ message, history = [], publicSnapshot = {} }) {
   const classesText = Array.isArray(snap.classes)
     ? snap.classes
         .slice(0, 6)
-        .map((c) => `${String(c.name || 'Class').slice(0, 40)} (${String(c.time || '')})`)
+        .map((c) => {
+          const sched = [c.daySchedule, c.timeSlot || c.time].filter(Boolean).join(' ');
+          return `${String(c.name || 'Class').slice(0, 40)}${sched ? ` (${sched})` : ''}`;
+        })
         .join('; ')
     : '';
+  const trainersText = Array.isArray(snap.trainers)
+    ? snap.trainers
+        .slice(0, 4)
+        .map((t) => `${String(t.name || 'Coach').slice(0, 40)} - ${String(t.specialty || 'Fitness').slice(0, 40)}`)
+        .join('; ')
+    : '';
+  const dietsText = Array.isArray(snap.diets)
+    ? snap.diets
+        .slice(0, 2)
+        .map((d) => `${String(d.name || 'Diet').slice(0, 40)} (${Number(d.calories || 0)} kcal, P:${Number(d.proteinG || 0)}g)`)
+        .join('; ')
+    : '';
+  const known = clientState && typeof clientState === 'object' ? clientState : {};
+  const knownParts = [
+    known.name ? `Name=${String(known.name).slice(0, 50)}` : '',
+    known.phone ? `Phone=${String(known.phone).slice(0, 15)}` : '',
+    known.goal ? `Goal=${String(known.goal).slice(0, 40)}` : '',
+    known.slot ? `Slot=${String(known.slot).slice(0, 40)}` : ''
+  ].filter(Boolean);
 
   const systemInstruction =
-    `You are the warm, high-converting Hinglish AI Receptionist & Sales Advisor for ${String(snap.gymName || 'IronPulse Fitness Studio').slice(0, 80)}. ` +
+    `You are the warm, high-converting Hinglish AI Receptionist & Sales Advisor for ${String(snap.gymName || 'our gym').slice(0, 80)}. ` +
     `Timings: ${String(snap.openTime || '05:30')}-${String(snap.closeTime || '22:30')}. ` +
+    (snap.phone ? `Gym Phone/WhatsApp: ${String(snap.phone).slice(0, 20)}. ` : '') +
     `Location: ${String(snap.address || '')} ${String(snap.city || '')}. ` +
+    (snap.gstEnabled ? `GST: ${Number(snap.gstRate ?? 18)}% extra on invoice. ` : '') +
     (plansText ? `Membership Plans: ${plansText}. ` : '') +
     (classesText ? `Classes: ${classesText}. ` : '') +
+    (trainersText ? `Coaches: ${trainersText}. ` : '') +
+    (dietsText ? `Sample Indian Diets: ${dietsText}. ` : '') +
+    (knownParts.length ? `Already collected visitor info (DO NOT re-ask these): ${knownParts.join(', ')}. ` : '') +
     `Rules: (1) Reply in friendly, natural Hinglish (3-5 crisp lines max). ` +
     `(2) Never invent fake prices, medical advice, or unauthorized discounts. ` +
-    `(3) Always guide new prospects toward visiting the gym by asking for Name, 10-digit Phone, Fitness Goal, and preferred trial slot (Morning/Evening). ` +
+    `(3) Always guide new prospects toward visiting the gym by asking only for missing details among Name, 10-digit Phone, Fitness Goal, and preferred trial slot (Morning/Evening). ` +
     `(4) If they already shared their phone, warmly confirm the team will reserve their free trial slot without duplicate follow-ups.`;
 
   const safeHistory = Array.isArray(history)
@@ -275,7 +302,8 @@ app.post('/api/ai-agent/chat', async (req, res) => {
   const reply = await callGeminiChat({
     message,
     history: req.body?.history,
-    publicSnapshot: req.body?.publicSnapshot
+    publicSnapshot: req.body?.publicSnapshot,
+    clientState: req.body?.clientState
   });
   if (!reply) {
     return res.json({ mode: 'local_fallback', reply: null });
@@ -348,6 +376,19 @@ app.get('/api/whatsapp/webhook', (req, res) => {
   return res.status(403).json({ error: 'Webhook verification failed.' });
 });
 
+// Bounded idempotency cache so Meta webhook retries never send duplicate AI replies
+const seenInboundWaIds = new Set();
+function markInboundWaProcessed(id) {
+  if (!id) return true;
+  if (seenInboundWaIds.has(id)) return false;
+  if (seenInboundWaIds.size >= 1000) {
+    const oldest = seenInboundWaIds.values().next().value;
+    if (oldest) seenInboundWaIds.delete(oldest);
+  }
+  seenInboundWaIds.add(id);
+  return true;
+}
+
 // Meta WhatsApp Inbound Messages Webhook (POST) — HMAC-SHA256 verified
 app.post('/api/whatsapp/webhook', async (req, res) => {
   const appSecret = process.env.WHATSAPP_APP_SECRET;
@@ -362,6 +403,7 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
   const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
   let inboundCount = 0;
   let repliedCount = 0;
+  let skippedDuplicates = 0;
 
   for (const entry of entries) {
     const changes = Array.isArray(entry?.changes) ? entry.changes : [];
@@ -369,12 +411,16 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
       const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
       for (const msg of messages) {
         if (msg?.type === 'text' && msg?.from && msg?.text?.body) {
+          if (!markInboundWaProcessed(String(msg.id || ''))) {
+            skippedDuplicates += 1;
+            continue;
+          }
           inboundCount += 1;
           if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID) {
             const text = String(msg.text.body).slice(0, 600);
             const aiReply =
               (await callGeminiChat({ message: text })) ||
-              'Namaste! IronPulse Fitness Studio mein aapka swagat hai 💪 Free Trial slot book karne ke liye apna Naam, Goal (Fat Loss / Muscle Gain) aur Morning/Evening time reply karein!';
+              'Namaste! Free Trial slot book karne ke liye apna Naam, Goal (Fat Loss / Muscle Gain) aur Morning/Evening time reply karein!';
             const sendRes = await sendWhatsAppCloudMessage(msg.from, aiReply);
             if (sendRes.sent) repliedCount += 1;
           }
@@ -382,7 +428,7 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
       }
     }
   }
-  return res.status(200).json({ ok: true, inboundCount, repliedCount });
+  return res.status(200).json({ ok: true, inboundCount, repliedCount, skippedDuplicates });
 });
 
 // Scheduled Daily Automation Cron endpoint (Cloud Scheduler / external cron with Bearer CRON_SECRET)

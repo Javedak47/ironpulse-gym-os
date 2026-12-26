@@ -11,6 +11,7 @@ import {
   extractNameFromText,
   extractPhoneFromText,
   findDuplicateMatch,
+  nextTrialDateISO,
   phoneKey10
 } from '../src/lib/aiAgent.js';
 import { addDaysISO, todayISO } from '../src/lib/automation.js';
@@ -161,3 +162,42 @@ test('concierge snapshot strips PII and round-trips UTF-8 safely', () => {
   assert.deepEqual(decodeConciergePayload(encoded), snap);
   assert.equal(decodeConciergePayload('bad-token!!!'), null);
 });
+
+test('extractPhoneFromText supports 3-3-4 spacing and nextTrialDateISO resolves weekday slots', () => {
+  assert.equal(extractPhoneFromText('Call me on +91 987 654 3210'), '9876543210');
+  assert.equal(extractPhoneFromText('number 098765 43210'), '9876543210');
+  // 2026-12-26 is Saturday
+  assert.equal(nextTrialDateISO('Today Morning', '2026-12-26'), '2026-12-26');
+  assert.equal(nextTrialDateISO('Tomorrow Evening', '2026-12-26'), '2026-12-27');
+  assert.equal(nextTrialDateISO('Monday Morning', '2026-12-26'), '2026-12-28');
+  assert.equal(nextTrialDateISO('Weekend Morning', '2026-12-23'), '2026-12-26');
+  assert.equal(nextTrialDateISO('Sunday Morning', '2026-12-23'), '2026-12-27');
+});
+
+test('turn-2 booking with existing member phone still triggers already_member shield and auditDuplicates flags memberDuplicates', () => {
+  const members = [
+    { id: 'm1', code: 'IP-1001', name: 'Aarav Sharma', phone: '9810011223', planName: 'Monthly', expiryDate: addDaysISO(todayISO(), 10), status: 'active' },
+    { id: 'm2', code: 'IP-1002', name: 'Aarav Duplicate', phone: '+91 98100-11223', planName: 'Monthly', expiryDate: addDaysISO(todayISO(), 10), status: 'active' }
+  ];
+  const turn2 = buildSmartAgentReply({
+    message: 'trial book karo kal 7 AM',
+    context: { gym: { name: 'Test Gym' }, members, leads: [] },
+    clientState: { name: 'Aarav Sharma', phone: '9810011223', goal: 'Fat Loss', slot: '' },
+    mode: 'admin'
+  });
+  assert.equal(turn2.action.type, 'already_member');
+  assert.equal(turn2.duplicate.kind, 'member');
+
+  const pricingTurn2 = buildSmartAgentReply({
+    message: 'plan fees kitni hai?',
+    context: { gym: { name: 'Test Gym' }, plans: [{ name: 'Monthly', price: 2000, durationDays: 30 }], members, leads: [] },
+    clientState: { name: 'Aarav Sharma', phone: '9810011223', goal: '', slot: '' },
+    mode: 'admin'
+  });
+  assert.ok(pricingTurn2.reply.includes('₹2,000'));
+
+  const audit = auditDuplicates({ members, leads: [], automationLogs: [] });
+  assert.equal(audit.memberDuplicates.length, 1);
+  assert.equal(audit.totalIssues, 1);
+});
+

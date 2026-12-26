@@ -1699,6 +1699,7 @@ export default function App() {
               payments={activeData.payments}
               automations={activeData.automations}
               automationLogs={activeData.automationLogs}
+              serverCapabilities={serverCapabilities}
               onUpsertLead={(payload) => handleSmartUpsertLead(payload, null)}
               onDeleteLead={rbacCanDelete(activeRole) ? (l) => removeDoc('leads', l, l.name) : null}
               onMarkLeadConverted={(l) => saveDoc('leads', { stage: 'converted' }, l.id, `${l.name} converted mark ho gaya (duplicate cleared)!`)}
