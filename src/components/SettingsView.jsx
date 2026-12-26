@@ -5,7 +5,6 @@ import { ROLE_META } from '../lib/rbac.js';
 export default function SettingsView({
   gym,
   user,
-  hasCloudData = false,
   colorScheme,
   onChangeColorScheme,
   canInstallApp = false,
@@ -18,7 +17,6 @@ export default function SettingsView({
   onExportBackup,
   onVerifyBackupFile,
   onSaveGym,
-  onLoadDemoData,
   onSignIn,
   onSignOut
 }) {
@@ -323,9 +321,6 @@ export default function SettingsView({
                   <span className="field-hint">{user.email}</span>
                 </div>
               </div>
-              <button type="button" className="btn" onClick={onLoadDemoData} disabled={hasCloudData}>
-                <Database size={15} aria-hidden="true" /> {hasCloudData ? 'Demo Data Already Loaded' : 'Demo Gym Data Load Karein'}
-              </button>
               <button type="button" className="btn btn-danger" onClick={onSignOut}>
                 <LogOut size={15} aria-hidden="true" /> Sign Out
               </button>
@@ -333,7 +328,7 @@ export default function SettingsView({
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <p className="field-hint" style={{ margin: 0 }}>
-                Abhi aap Preview Mode dekh rahe hain. Live records save karne aur sync karne ke liye Google se Sign In karein.
+                Live records save aur sync karne ke liye Google se Sign In karein.
               </p>
               <button type="button" className="btn btn-primary" onClick={onSignIn}>
                 <LogIn size={15} aria-hidden="true" /> Sign in with Google

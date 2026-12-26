@@ -903,7 +903,7 @@ app.post('/api/member/login', async (req, res) => {
   }
   if (!adminDb) {
     return res.status(503).json({
-      error: 'Member cloud login abhi unavailable hai. Demo Member Pass try karein.'
+      error: 'Member cloud login abhi unavailable hai. Kripya thodi der baad dobara try karein.'
     });
   }
   const code = String(req.body?.memberCode || '').trim().toUpperCase().slice(0, 32);

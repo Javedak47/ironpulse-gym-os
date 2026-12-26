@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   addDoc,
@@ -16,7 +16,6 @@ import {
   BarChart3,
   Bot,
   Briefcase,
-  Database,
   Download,
   Dumbbell,
   ExternalLink,
@@ -82,7 +81,6 @@ import {
   parseVoiceCommand,
   saveFreezeMeta
 } from './lib/proTools.js';
-import { buildSeedData } from './lib/seedData.js';
 import DashboardView from './components/DashboardView.jsx';
 import MembersView from './components/MembersView.jsx';
 import AttendanceView from './components/AttendanceView.jsx';
@@ -97,6 +95,25 @@ import PublicAgentView from './components/PublicAgentView.jsx';
 import SettingsView from './components/SettingsView.jsx';
 import Modal from './components/Modal.jsx';
 import AuthGateView from './components/AuthGateView.jsx';
+
+const DEFAULT_GYM = {
+  name: 'My Gym',
+  tagline: '',
+  phone: '',
+  whatsapp: '',
+  address: '',
+  city: '',
+  gstin: '',
+  upiId: '',
+  upiPayeeName: '',
+  gstEnabled: false,
+  gstRate: 18,
+  openTime: '05:30',
+  closeTime: '22:30',
+  graceDays: 3,
+  autoFreezeDays: 7,
+  currency: 'INR'
+};
 
 const NAV_GROUPS = [
   {
@@ -198,7 +215,6 @@ export default function App() {
   const [authFallbackUrl, setAuthFallbackUrl] = useState('');
   const [authHint, setAuthHint] = useState('');
   const [serverDigest, setServerDigest] = useState(null);
-  const [seeding, setSeeding] = useState(false);
   const [toasts, setToasts] = useState([]);
   const [rbacState, setRbacState] = useState(() => loadRbacState());
   const [serverCapabilities, setServerCapabilities] = useState({});
@@ -216,20 +232,16 @@ export default function App() {
       return 'owner';
     }
   });
-  const [ownerPreviewMode, setOwnerPreviewMode] = useState(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      return Boolean(params.get('tab'));
-    } catch {
-      return false;
-    }
-  });
   const [memberSession, setMemberSession] = useState(() => {
     try {
       const raw = localStorage.getItem('ironpulse_member_session_v1');
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      return parsed?.snapshot ? parsed : null;
+      if (parsed?.demo || !parsed?.token || !parsed?.snapshot) {
+        localStorage.removeItem('ironpulse_member_session_v1');
+        return null;
+      }
+      return parsed;
     } catch {
       return null;
     }
@@ -245,9 +257,6 @@ export default function App() {
     }
     return 'light dark';
   });
-
-  // Read-only preview dataset for unauthenticated visitors
-  const previewSeed = useMemo(() => buildSeedData(), []);
 
   // Cloud state (populated strictly from Firestore when signed in)
   const [cloudGym, setCloudGym] = useState(null);
@@ -468,8 +477,8 @@ export default function App() {
     [rbacState, page, toast]
   );
 
-  const activeGym = user ? cloudGym || previewSeed.gym : previewSeed.gym;
-  const activeData = user ? cloudCollections : previewSeed;
+  const activeGym = cloudGym || DEFAULT_GYM;
+  const activeData = cloudCollections;
   const hasCloudData =
     Boolean(user) &&
     (Boolean(cloudGym) ||
@@ -514,48 +523,6 @@ export default function App() {
     toast('Save karne ke liye pehle Google se Sign In karein.', 'ok');
     return handleSignIn();
   }, [handleSignIn, toast]);
-
-  const loadDemoData = useCallback(async () => {
-    const u = await requireAuth();
-    if (!u) return false;
-    setSeeding(true);
-    try {
-      const seed = buildSeedData();
-      const batch = writeBatch(db);
-      let writeCount = 0;
-
-      if (!cloudGym) {
-        batch.set(doc(db, 'gyms', u.uid), { ...seed.gym, ownerId: u.uid });
-        writeCount += 1;
-      }
-
-      const prefix = u.uid.slice(0, 8);
-      for (const colName of COLLECTION_NAMES) {
-        const existingIds = new Set((cloudCollections[colName] || []).map((d) => d.id));
-        const items = seed[colName] || [];
-        for (const item of items) {
-          const { id, ...rest } = item;
-          const docId = `${prefix}-${id}`;
-          if (existingIds.has(docId)) continue;
-          batch.set(doc(db, colName, docId), { ...rest, ownerId: u.uid });
-          writeCount += 1;
-        }
-      }
-      if (!writeCount) {
-        toast('Demo gym data pehle se load hai!', 'ok');
-        return true;
-      }
-      await batch.commit();
-      toast('Demo gym data (members, plans, automations, GST bills) load ho gaya!', 'ok');
-      return true;
-    } catch (err) {
-      toast('Demo data save karne mein error aaya.', 'err');
-      handleFirestoreError(err, OperationType.WRITE, 'batch-seed');
-      return false;
-    } finally {
-      setSeeding(false);
-    }
-  }, [requireAuth, toast, cloudGym, cloudCollections]);
 
   // Generic Firestore CRUD helpers
   const saveDoc = useCallback(
@@ -1230,7 +1197,7 @@ export default function App() {
   // Refresh persisted live member session from /api/member/me (clears cleanly if expired)
   useEffect(() => {
     const token = memberSession?.token;
-    if (!token || memberSession?.demo) return;
+    if (!token) return;
     let active = true;
     fetch('/api/member/me', {
       headers: { Authorization: `Bearer ${token}` }
@@ -1243,7 +1210,7 @@ export default function App() {
         }
         const data = await resp.json().catch(() => null);
         if (resp.ok && data?.snapshot && active) {
-          const updated = { token, demo: false, snapshot: data.snapshot };
+          const updated = { token, snapshot: data.snapshot };
           setMemberSession(updated);
           localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(updated));
         }
@@ -1252,7 +1219,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [memberSession?.token, memberSession?.demo]);
+  }, [memberSession?.token]);
 
   const handleMemberLogin = async (memberCode, phone) => {
     try {
@@ -1265,9 +1232,8 @@ export default function App() {
       if (!resp.ok || !data?.snapshot || !data?.token) {
         return { ok: false, error: data?.error || 'Member ID ya registered mobile number match nahi hua.' };
       }
-      const nextSession = { token: data.token, demo: false, snapshot: data.snapshot };
+      const nextSession = { token: data.token, snapshot: data.snapshot };
       setMemberSession(nextSession);
-      setOwnerPreviewMode(false);
       try {
         localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(nextSession));
       } catch {
@@ -1276,63 +1242,8 @@ export default function App() {
       toast(`Swagat hai, ${data.snapshot.name}!`, 'ok');
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Server se connect nahi hua. Internet check karein ya Demo Member Pass try karein.' };
+      return { ok: false, error: 'Server se connect nahi hua. Internet check karke dobara try karein.' };
     }
-  };
-
-  const handleMemberDemoLogin = () => {
-    const m = previewSeed.members[0];
-    if (!m) return;
-    const wo = previewSeed.workouts[0];
-    const diet = previewSeed.diets[0];
-    const demoSnapshot = {
-      memberId: m.id,
-      code: m.code,
-      name: m.name,
-      goal: m.goal || 'Fitness',
-      locker: m.locker || '',
-      planName: m.planName,
-      startDate: m.startDate || '',
-      expiryDate: m.expiryDate,
-      status: deriveMemberStatus(m),
-      streak: m.streak || 0,
-      totalVisits: m.totalVisits || 0,
-      trainerName: m.trainerName || '',
-      dueAmount: Number(m.dueAmount || 0),
-      gymName: previewSeed.gym.name,
-      gymPhone: previewSeed.gym.phone,
-      gymAddress: previewSeed.gym.address || '',
-      gymCity: previewSeed.gym.city || '',
-      openTime: previewSeed.gym.openTime || '05:30',
-      closeTime: previewSeed.gym.closeTime || '22:30',
-      upiId: previewSeed.gym.upiId,
-      upiPayeeName: previewSeed.gym.upiPayeeName || previewSeed.gym.name,
-      workout: wo
-        ? { name: wo.name, goal: wo.goal || '', level: wo.level || '', daysPerWeek: wo.daysPerWeek || 0, scheduleText: wo.scheduleText }
-        : null,
-      diet: diet
-        ? { name: diet.name, type: diet.type || '', calories: diet.calories, proteinG: diet.proteinG, carbsG: diet.carbsG, fatsG: diet.fatsG || 0, mealsText: diet.mealsText }
-        : null,
-      recentAttendance: previewSeed.attendance
-        .filter((a) => a.memberId === m.id)
-        .slice(0, 14)
-        .map((a) => ({ dateKey: a.dateKey, checkInAt: a.checkInAt, gateResult: a.gateResult })),
-      recentPayments: previewSeed.payments
-        .filter((p) => p.memberId === m.id)
-        .slice(0, 6)
-        .map((p) => ({ invoiceNo: p.invoiceNo, planName: p.planName, totalAmount: p.totalAmount, paidDate: p.paidDate, method: p.method, status: p.status })),
-      classes: previewSeed.classes.slice(0, 6).map((c) => ({
-        name: c.name,
-        trainerName: c.trainerName,
-        daySchedule: c.daySchedule,
-        timeSlot: c.timeSlot,
-        room: c.room,
-        status: c.status
-      }))
-    };
-    setMemberSession({ token: '', demo: true, snapshot: demoSnapshot });
-    setOwnerPreviewMode(false);
-    toast(`Demo Member App khul gaya (${m.code})!`, 'ok');
   };
 
   const handleMemberLogout = () => {
@@ -1412,7 +1323,21 @@ export default function App() {
     );
   }
 
-  if (authReady && !user && !ownerPreviewMode) {
+  if (!authReady) {
+    return (
+      <div className="auth-gate" style={{ justifyContent: 'center', alignItems: 'center' }}>
+        <div className="auth-gate-brand">
+          <img src="/images/ironpulse-logo.jpg" alt="IronPulse OS logo" />
+          <div>
+            <strong>IRONPULSE OS</strong>
+            <span>Loading secure portal...</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
     return (
       <>
         <AuthGateView
@@ -1420,9 +1345,7 @@ export default function App() {
           colorScheme={colorScheme}
           onToggleTheme={toggleQuickTheme}
           onOwnerSignIn={handleSignIn}
-          onEnterOwnerPreview={() => setOwnerPreviewMode(true)}
           onMemberLogin={handleMemberLogin}
-          onMemberDemoLogin={handleMemberDemoLogin}
           authHint={authHint}
           authFallbackUrl={authFallbackUrl}
         />
@@ -1647,37 +1570,19 @@ export default function App() {
             </div>
           ) : null}
 
-          {authReady && !user ? (
-            <div className="preview-banner no-print">
-              <span>
-                <strong>Owner Preview Mode:</strong> Demo gym data dekh rahe hain. Live save ke liye Google Sign-In karein.
-              </span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setGateMode('member');
-                    setOwnerPreviewMode(false);
-                  }}
-                >
-                  Member Login
-                </button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={handleSignIn}>
-                  <LogIn size={14} aria-hidden="true" /> Owner Sign In
-                </button>
-              </div>
-            </div>
-          ) : null}
-
           {authReady && user && !hasCloudData ? (
             <div className="preview-banner no-print">
               <span>
-                <strong>Naya Gym Account Ready!</strong> Shuruat karne ke liye sample Indian gym data load karein ya khud naya member add karein.
+                <strong>Naya Gym Account Ready!</strong> Shuru karne ke liye apni Gym Profile &amp; UPI Settings save karein, phir pehla member add karein.
               </span>
-              <button type="button" className="btn btn-primary btn-sm" disabled={seeding} onClick={loadDemoData}>
-                <Database size={14} aria-hidden="true" /> {seeding ? 'Loading...' : 'Demo Gym Data Load Karein'}
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-sm" onClick={() => navigate('members')}>
+                  <Users size={14} aria-hidden="true" /> Add Member
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('settings')}>
+                  <Settings size={14} aria-hidden="true" /> Setup Gym Profile
+                </button>
+              </div>
             </div>
           ) : null}
 
@@ -1879,7 +1784,6 @@ export default function App() {
             <SettingsView
               gym={activeGym}
               user={user}
-              hasCloudData={hasCloudData}
               colorScheme={colorScheme}
               onChangeColorScheme={applyColorScheme}
               canInstallApp={Boolean(installPrompt)}
@@ -1902,11 +1806,9 @@ export default function App() {
                   handleFirestoreError(err, OperationType.WRITE, `gyms/${u.uid}`);
                 }
               }}
-              onLoadDemoData={loadDemoData}
               onSignIn={handleSignIn}
               onSignOut={async () => {
                 await signOutUser();
-                setOwnerPreviewMode(false);
                 setGateMode('owner');
                 toast('Sign out ho gaye.', 'ok');
               }}

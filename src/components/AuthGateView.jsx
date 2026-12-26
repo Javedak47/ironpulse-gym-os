@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   ArrowRight,
   ExternalLink,
-  Eye,
   IdCard,
   LogIn,
   Moon,
@@ -17,9 +16,7 @@ export default function AuthGateView({
   colorScheme = 'light dark',
   onToggleTheme,
   onOwnerSignIn,
-  onEnterOwnerPreview,
   onMemberLogin,
-  onMemberDemoLogin,
   authHint = '',
   authFallbackUrl = ''
 }) {
@@ -123,10 +120,6 @@ export default function AuthGateView({
               <LogIn size={17} aria-hidden="true" /> Sign in with Google (Owner)
             </button>
 
-            <button type="button" className="btn auth-submit-btn" onClick={onEnterOwnerPreview}>
-              <Eye size={16} aria-hidden="true" /> Owner Demo Preview Dekhein
-            </button>
-
             <p className="field-hint" style={{ margin: 0, textAlign: 'center' }}>
               Receptionist / Trainer desk lock sign-in ke baad <strong>Settings → Staff Role Lock</strong> mein set karein.
             </p>
@@ -180,10 +173,6 @@ export default function AuthGateView({
             <button type="submit" className="btn btn-primary auth-submit-btn" disabled={busy}>
               <span>{busy ? 'Checking...' : 'Open My Member Pass'}</span>
               <ArrowRight size={16} aria-hidden="true" />
-            </button>
-
-            <button type="button" className="btn auth-submit-btn" onClick={onMemberDemoLogin}>
-              <Eye size={16} aria-hidden="true" /> Demo Member Pass Try Karein (IP-1001)
             </button>
 
             <p className="field-hint" style={{ margin: 0, textAlign: 'center' }}>
