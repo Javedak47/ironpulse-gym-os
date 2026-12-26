@@ -44,6 +44,18 @@ Complete full-stack **Gym Automation & Management App** built with a **Hinglish 
      --source=firestore.rules --project=YOUR_GCP_PROJECT_ID --quiet
    ```
 
+## Android App (PWA & `.apk` Packaging)
+
+IronPulse OS is an installable **Progressive Web App (PWA)** with `manifest.webmanifest`, maskable PNG icons, offline-ready service worker (`sw.js`), mobile bottom navigation, offline banner, and app shortcuts (`QR Scan`, `AI Agent`, `Members`, `Billing`).
+
+- **Direct Android Install (Recommended, 10 seconds):** Open `https://ironpulse-fitness.cloud.run` in Chrome on Android → tap **Install** in the app topbar (or **Settings → Android / Desktop App**) → **Install App**.
+- **Wrap as Signed `.apk` / Play Store `.aab`:** Once live, generate a Trusted Web Activity (TWA) APK using **PWABuilder** (`https://www.pwabuilder.com` → paste the live URL → Android Package) or **Bubblewrap CLI**:
+  ```bash
+  npx @bubblewrap/cli init --manifest=https://ironpulse-fitness.cloud.run/manifest.webmanifest
+  npx @bubblewrap/cli build
+  ```
+- **Alternative (Capacitor):** Wrap `dist/` with `@capacitor/android` if native Android hardware SDKs (Bluetooth thermal printer, etc.) are needed later.
+
 ## Security Notes
 
 [`firestore.rules`](./firestore.rules) enforces strict single-owner tenant isolation (`ownerId == request.auth.uid`, non-anonymous auth) across all 16 flat top-level collections, default-deny fallback, non-deletable finalized invoices/attendance/outbox logs, canonical UTC ISO 8601 attendance timestamps, GST arithmetic validation, and UPI ID format checks. Review and customize prototype rules before broad multi-tenant sharing.

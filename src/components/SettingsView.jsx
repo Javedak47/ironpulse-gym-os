@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Database, LogIn, LogOut, Moon, Save, Sun, Monitor } from 'lucide-react';
+import { Database, Download, LogIn, LogOut, Moon, Save, Smartphone, Sun, Monitor } from 'lucide-react';
 
 export default function SettingsView({
   gym,
@@ -7,6 +7,9 @@ export default function SettingsView({
   hasCloudData = false,
   colorScheme,
   onChangeColorScheme,
+  canInstallApp = false,
+  isAppInstalled = false,
+  onInstallApp,
   onSaveGym,
   onLoadDemoData,
   onSignIn,
@@ -124,6 +127,32 @@ export default function SettingsView({
               <Moon size={14} style={{ display: 'inline', verticalAlign: 'middle', marginInlineEnd: 4 }} aria-hidden="true" /> Dark
             </button>
           </div>
+        </div>
+
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 6, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Smartphone size={17} color="var(--brand)" aria-hidden="true" />
+            Android / Desktop App (PWA)
+          </h2>
+          {isAppInstalled ? (
+            <p className="field-hint" style={{ margin: 0 }}>
+              <span className="badge badge-ok" style={{ marginInlineEnd: 6 }}>Installed</span>
+              IronPulse OS app mode mein chal raha hai (offline shell active).
+            </p>
+          ) : canInstallApp ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <p className="field-hint" style={{ margin: 0 }}>
+                Ek tap mein apne phone ya laptop par app icon ke saath install karein — full screen, fast load aur offline shell!
+              </p>
+              <button type="button" className="btn btn-primary" onClick={onInstallApp}>
+                <Download size={15} aria-hidden="true" /> App Install Karein
+              </button>
+            </div>
+          ) : (
+            <p className="field-hint" style={{ margin: 0 }}>
+              Android Chrome: <strong>⋮ Menu → Add to Home screen / Install app</strong> dabakar APK-jaisa standalone app install karein.
+            </p>
+          )}
         </div>
 
         <div className="panel">

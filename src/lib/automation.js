@@ -305,14 +305,28 @@ export function evaluateAutomations({
   return { generatedLogs, membersToFreeze };
 }
 
-export function exportToCsv(filename, rows) {
-  if (!rows?.length) return;
-  const headers = Object.keys(rows[0]);
+export function buildCsvString(rows) {
+  if (!rows?.length) return '';
+  const headerSet = new Set();
+  for (const r of rows) {
+    if (r && typeof r === 'object') {
+      for (const k of Object.keys(r)) headerSet.add(k);
+    }
+  }
+  const headers = [...headerSet];
   const esc = (v) => {
-    const s = String(v ?? '').replace(/"/g, '""');
-    return /[",\n]/.test(s) ? `"${s}"` : s;
+    let s = String(v ?? '');
+    // Neutralize Excel/Sheets formula injection (=, +, -, @, tab, CR)
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    s = s.replace(/"/g, '""');
+    return /[",\n\r]/.test(s) ? `"${s}"` : s;
   };
-  const csv = [headers.join(','), ...rows.map((r) => headers.map((h) => esc(r[h])).join(','))].join('\n');
+  return [headers.join(','), ...rows.map((r) => headers.map((h) => esc(r?.[h])).join(','))].join('\n');
+}
+
+export function exportToCsv(filename, rows) {
+  const csv = buildCsvString(rows);
+  if (!csv) return;
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

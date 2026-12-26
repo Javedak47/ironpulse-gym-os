@@ -1236,6 +1236,11 @@ dialog.nav-drawer::backdrop {
   border-color: color-mix(in oklab, var(--danger) 45%, var(--border));
 }
 
+.kiosk-result.duplicate {
+  background: var(--warn-soft);
+  border-color: color-mix(in oklab, var(--warn) 48%, var(--border));
+}
+
 .id-card {
   max-inline-size: 380px;
   margin-inline: auto;
@@ -1382,13 +1387,18 @@ dialog.nav-drawer::backdrop {
   }
 }
 
+.mobile-bottom-nav {
+  display: none;
+}
+
 @media (max-width: 720px) {
   .topbar {
     padding: 10px 14px;
+    padding-block-start: max(10px, env(safe-area-inset-top));
   }
 
   .page-content {
-    padding: 14px 14px 42px;
+    padding: 14px 14px calc(86px + env(safe-area-inset-bottom));
   }
 
   .grid-2,
@@ -1406,6 +1416,58 @@ dialog.nav-drawer::backdrop {
 
   .hero-inner {
     padding: 18px;
+  }
+
+  .mobile-bottom-nav {
+    position: fixed;
+    inset-inline: 0;
+    inset-block-end: 0;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    background: var(--surface);
+    border-block-start: 1px solid var(--border);
+    padding-block-start: 6px;
+    padding-block-end: max(6px, env(safe-area-inset-bottom));
+    padding-inline: 4px;
+    box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.08);
+  }
+
+  .mobile-bottom-btn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 6px 2px;
+    border: 0;
+    background: transparent;
+    color: var(--ink-muted);
+    font: inherit;
+    font-size: 0.68rem;
+    font-weight: 700;
+    cursor: pointer;
+    min-block-size: 48px;
+  }
+
+  .mobile-bottom-btn[aria-current='page'] {
+    color: var(--brand);
+  }
+
+  .mobile-nav-dot {
+    position: absolute;
+    inset-block-start: 4px;
+    inset-inline-end: calc(50% - 14px);
+    min-inline-size: 16px;
+    block-size: 16px;
+    padding-inline: 4px;
+    border-radius: 999px;
+    background: var(--brand);
+    color: #fff;
+    font-size: 0.62rem;
+    line-height: 16px;
+    text-align: center;
   }
 }
 
@@ -1427,6 +1489,7 @@ dialog.nav-drawer::backdrop {
 
   .sidebar,
   .topbar,
+  .mobile-bottom-nav,
   .preview-banner,
   .no-print,
   .toast-region {

@@ -217,9 +217,14 @@ export default function BillingView({
                 <Plus size={15} aria-hidden="true" /> Naya Plan
               </button>
             ) : (
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setExpModalOpen(true)}>
-                <Plus size={15} aria-hidden="true" /> Kharch Jodein
-              </button>
+              <>
+                <button type="button" className="btn btn-sm" onClick={() => exportToCsv('ironpulse-expenses.csv', expenses)}>
+                  <Download size={14} aria-hidden="true" /> CSV
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setExpModalOpen(true)}>
+                  <Plus size={15} aria-hidden="true" /> Kharch Jodein
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -240,7 +245,9 @@ export default function BillingView({
               </tr>
             </thead>
             <tbody>
-              {payments.map((p) => (
+              {[...payments]
+                .sort((a, b) => String(b.paidDate || b.createdAt || '').localeCompare(String(a.paidDate || a.createdAt || '')) || String(b.invoiceNo || '').localeCompare(String(a.invoiceNo || '')))
+                .map((p) => (
                 <tr key={p.id}>
                   <th scope="row" className="tabular">{p.invoiceNo}</th>
                   <td data-label="Member">{p.memberName}</td>
@@ -315,7 +322,9 @@ export default function BillingView({
               </tr>
             </thead>
             <tbody>
-              {expenses.map((e) => (
+              {[...expenses]
+                .sort((a, b) => String(b.date || b.createdAt || '').localeCompare(String(a.date || a.createdAt || '')))
+                .map((e) => (
                 <tr key={e.id}>
                   <th scope="row">{e.title}</th>
                   <td data-label="Category"><span className="badge badge-neutral">{e.category}</span></td>

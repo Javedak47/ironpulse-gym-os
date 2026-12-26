@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   addDaysISO,
   buildCampaignLogs,
+  buildCsvString,
   buildUpiUri,
   buildWhatsAppUrl,
   calculateMetrics,
@@ -222,3 +223,20 @@ test('buildSeedData maintains valid GST math, GSTIN/currency formats, and non-fu
     assert.ok(Date.parse(l.triggeredAt) <= nowMs, `Future triggeredAt on ${l.id}`);
   }
 });
+
+test('buildCsvString neutralizes formula injection and preserves union of row headers', () => {
+  assert.equal(buildCsvString([]), '');
+  assert.equal(buildCsvString(null), '');
+
+  const csv = buildCsvString([
+    { name: 'Rahul', note: '=CMD("calc")' },
+    { name: '+919876543210', note: '-200', extra: '@admin' },
+    { name: 'Aarti, "Pro"', note: '\tSUM(A1)' }
+  ]);
+  const lines = csv.split('\n');
+  assert.equal(lines[0], 'name,note,extra');
+  assert.equal(lines[1], 'Rahul,"\'=CMD(""calc"")",');
+  assert.equal(lines[2], "'+919876543210,'-200,'@admin");
+  assert.equal(lines[3], '"Aarti, ""Pro""",\'\tSUM(A1),');
+});
+

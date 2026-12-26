@@ -274,8 +274,26 @@ app.all('/api/{*splat}', (_req, res) => {
 // Serve static built frontend
 const distDir = path.join(__dirname, 'dist');
 if (fs.existsSync(distDir)) {
+  app.use(
+    '/assets',
+    express.static(path.join(distDir, 'assets'), {
+      maxAge: '1y',
+      immutable: true
+    })
+  );
+  app.get('/sw.js', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.sendFile(path.join(distDir, 'sw.js'));
+  });
+  app.get('/manifest.webmanifest', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(path.join(distDir, 'manifest.webmanifest'));
+  });
   app.use(express.static(distDir, { maxAge: '1h', index: false }));
   app.get('/{*splat}', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(distDir, 'index.html'));
   });
 } else {

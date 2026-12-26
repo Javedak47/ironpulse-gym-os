@@ -1,5 +1,4 @@
 import {
-  Activity,
   AlertTriangle,
   ArrowRight,
   Bot,
@@ -203,7 +202,7 @@ export default function DashboardView({
               <li key={eq.id} className="alert-item">
                 <div>
                   <strong>Machine Alert: {eq.name}</strong>
-                  <span>{eq.zone} • Status: {eq.condition.replace('_', ' ')} • Vendor: {eq.vendor}</span>
+                  <span>{eq.zone} • Status: {String(eq.condition || 'good').replace(/_/g, ' ')} • Vendor: {eq.vendor || '—'}</span>
                 </div>
                 <button type="button" className="btn btn-sm" onClick={() => onNavigate('operations')}>
                   Check
@@ -235,8 +234,8 @@ export default function DashboardView({
             <button type="button" className="btn" onClick={() => onNavigate('billing')}>
               <IndianRupee size={16} aria-hidden="true" /> Fee Invoice
             </button>
-            <button type="button" className="btn" onClick={() => onNavigate('fitness')}>
-              <Activity size={16} aria-hidden="true" /> Diet & BMI
+            <button type="button" className="btn" onClick={() => onNavigate('ai_agent')}>
+              <Bot size={16} aria-hidden="true" /> AI Client Agent
             </button>
             <button type="button" className="btn" onClick={() => onNavigate('operations')}>
               <CalendarClock size={16} aria-hidden="true" /> Class Booking
@@ -254,7 +253,7 @@ export default function DashboardView({
               <li key={att.id} className="alert-item" style={{ padding: '9px 11px' }}>
                 <div>
                   <strong>{att.memberName} ({att.memberCode})</strong>
-                  <span>{formatTimeShort(att.checkInAt)} • {att.method.toUpperCase()}</span>
+                  <span>{formatTimeShort(att.checkInAt)} • {String(att.method || 'qr').toUpperCase()}</span>
                 </div>
                 {att.gateResult === 'allowed' ? (
                   <span className="badge badge-ok">Allowed</span>
@@ -274,7 +273,7 @@ export default function DashboardView({
               className="btn btn-sm btn-ghost"
               onClick={() => onQuickCheckIn(members[0]?.code || 'IP-1001')}
             >
-              Demo Scan
+              Quick Check-In
             </button>
           </div>
         </div>

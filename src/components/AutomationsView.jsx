@@ -55,6 +55,7 @@ export default function AutomationsView({
   const [campName, setCampName] = useState('Diwali Fitness Offer');
   const [audience, setAudience] = useState('all_members');
   const [campTemplate, setCampTemplate] = useState(CAMPAIGN_PRESETS[0].template);
+  const [outboxFilter, setOutboxFilter] = useState('all');
 
   const today = todayISO();
 
@@ -326,83 +327,107 @@ export default function AutomationsView({
         </div>
       ) : null}
 
-      {subTab === 'outbox' ? (
-        <div tabIndex={0} role="region" aria-label="Automation message outbox" className="table-wrapper">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th scope="col">Target</th>
-                <th scope="col">Rule / Campaign</th>
-                <th scope="col">Message</th>
-                <th scope="col">Time</th>
-                <th scope="col">Status</th>
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {automationLogs.map((log) => (
-                <tr key={log.id}>
-                  <th scope="row">
-                    <div>{log.targetName}</div>
-                    <span className="field-hint">{log.phone || log.targetType}</span>
-                  </th>
-                  <td data-label="Rule / Campaign">{log.ruleName}</td>
-                  <td data-label="Message" style={{ maxInlineSize: 320 }}>
-                    <span style={{ fontSize: '0.82rem' }}>{log.message}</span>
-                  </td>
-                  <td data-label="Time" className="tabular">{formatTimeShort(log.triggeredAt)}</td>
-                  <td data-label="Status">
-                    <span className={`badge ${log.status === 'sent' ? 'badge-ok' : log.status === 'dismissed' ? 'badge-neutral' : 'badge-warn'}`}>
-                      {log.status}
-                    </span>
-                  </td>
-                  <td data-label="Actions">
-                    <div className="row-actions">
-                      {log.phone ? (
-                        <a
-                          className="btn btn-whatsapp btn-sm"
-                          href={buildWhatsAppUrl(log.phone, log.message)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={() => {
-                            if (log.status !== 'sent') onUpdateLogStatus(log, 'sent');
-                          }}
-                        >
-                          <MessageCircle size={13} aria-hidden="true" /> Send
-                        </a>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label="Message copy karein"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(log.message);
-                          onToast?.('Message clipboard mein copy ho gaya!', 'ok');
-                        }}
-                      >
-                        <Copy size={14} aria-hidden="true" />
-                      </button>
-                      {log.status === 'queued' ? (
-                        <button type="button" className="icon-btn" aria-label="Mark as sent" onClick={() => onUpdateLogStatus(log, 'sent')} style={{ color: 'var(--ok)' }}>
-                          <Check size={14} aria-hidden="true" />
-                        </button>
-                      ) : null}
-                    </div>
-                  </td>
-                </tr>
+      {subTab === 'outbox' ? (() => {
+        const sortedLogs = [...automationLogs]
+          .sort((a, b) => String(b.triggeredAt || '').localeCompare(String(a.triggeredAt || '')))
+          .filter((l) => outboxFilter === 'all' || l.status === outboxFilter);
+        return (
+          <>
+            <div className="chip-row" role="group" aria-label="Outbox status filter" style={{ marginBlockEnd: 10 }}>
+              {[
+                ['all', `Sabhi (${automationLogs.length})`],
+                ['queued', `Queued (${queuedCount})`],
+                ['sent', `Sent (${automationLogs.filter((l) => l.status === 'sent').length})`],
+                ['dismissed', `Dismissed (${automationLogs.filter((l) => l.status === 'dismissed').length})`]
+              ].map(([val, label]) => (
+                <button key={val} type="button" className="chip" aria-pressed={outboxFilter === val} onClick={() => setOutboxFilter(val)}>
+                  {label}
+                </button>
               ))}
-              {!automationLogs.length ? (
-                <tr>
-                  <td colSpan={6} className="empty-state">
-                    <strong>Outbox khali hai</strong>
-                    &ldquo;Scan &amp; Queue Now&rdquo; ya &ldquo;Campaign Broadcast&rdquo; tab se messages queue karein.
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
+            </div>
+            <div tabIndex={0} role="region" aria-label="Automation message outbox" className="table-wrapper">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Target</th>
+                    <th scope="col">Rule / Campaign</th>
+                    <th scope="col">Message</th>
+                    <th scope="col">Time</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedLogs.map((log) => (
+                    <tr key={log.id}>
+                      <th scope="row">
+                        <div>{log.targetName}</div>
+                        <span className="field-hint">{log.phone || log.targetType}</span>
+                      </th>
+                      <td data-label="Rule / Campaign">{log.ruleName}</td>
+                      <td data-label="Message" style={{ maxInlineSize: 320 }}>
+                        <span style={{ fontSize: '0.82rem' }}>{log.message}</span>
+                      </td>
+                      <td data-label="Time" className="tabular">{formatTimeShort(log.triggeredAt)}</td>
+                      <td data-label="Status">
+                        <span className={`badge ${log.status === 'sent' ? 'badge-ok' : log.status === 'dismissed' ? 'badge-neutral' : 'badge-warn'}`}>
+                          {log.status}
+                        </span>
+                      </td>
+                      <td data-label="Actions">
+                        <div className="row-actions">
+                          {log.phone ? (
+                            <a
+                              className="btn btn-whatsapp btn-sm"
+                              href={buildWhatsAppUrl(log.phone, log.message)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => {
+                                if (log.status !== 'sent') onUpdateLogStatus(log, 'sent');
+                              }}
+                            >
+                              <MessageCircle size={13} aria-hidden="true" /> Send
+                            </a>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label="Message copy karein"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(log.message);
+                              onToast?.('Message clipboard mein copy ho gaya!', 'ok');
+                            }}
+                          >
+                            <Copy size={14} aria-hidden="true" />
+                          </button>
+                          {log.status === 'queued' ? (
+                            <>
+                              <button type="button" className="icon-btn" aria-label="Mark as sent" onClick={() => onUpdateLogStatus(log, 'sent')} style={{ color: 'var(--ok)' }}>
+                                <Check size={14} aria-hidden="true" />
+                              </button>
+                              <button type="button" className="btn btn-sm btn-ghost" onClick={() => onUpdateLogStatus(log, 'dismissed')}>
+                                Skip
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!sortedLogs.length ? (
+                    <tr>
+                      <td colSpan={6} className="empty-state">
+                        <strong>Is filter mein koi message nahi hai</strong>
+                        &ldquo;Scan &amp; Queue Now&rdquo; ya &ldquo;AI Client Agent&rdquo; se messages queue karein.
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+          </>
+        );
+      })() : null}
 
       <Modal open={modalOpen} onClose={() => setModalOpen(false)} title={editingRule ? 'Automation Rule Edit' : 'Naya Automation Rule'} wide>
         <form onSubmit={submitRule}>

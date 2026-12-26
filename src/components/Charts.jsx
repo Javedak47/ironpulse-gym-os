@@ -117,8 +117,8 @@ export function WeightTrendSvg({ logs = [] }) {
     <svg viewBox={`0 0 ${w} ${h}`} style={{ inlineSize: '100%', maxBlockSize: 130 }} role="img" aria-label="Member weight trend line chart">
       <line x1={pad} y1={h - pad} x2={w - pad} y2={h - pad} stroke="var(--border-strong)" strokeWidth="1" />
       <path d={d} fill="none" stroke="var(--brand-solid)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
-      {pts.map((p) => (
-        <g key={p.label}>
+      {pts.map((p, i) => (
+        <g key={`${p.label}-${i}`}>
           <circle cx={p.x} cy={p.y} r="4.5" fill="var(--brand-solid)" />
           <text x={p.x} y={Math.max(12, p.y - 8)} textAnchor="middle" fill="var(--ink)" fontSize="10" fontWeight="700">
             {p.val}kg

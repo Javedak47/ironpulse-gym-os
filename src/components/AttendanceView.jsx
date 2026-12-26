@@ -66,32 +66,41 @@ export default function AttendanceView({
   const processQrCode = async (rawValue, method = 'qr') => {
     const raw = String(rawValue || '').trim();
     if (!raw) return;
-    const cleaned = raw.startsWith('IRONPULSE:') ? raw.split(':')[1] : raw;
+    const qrMatch = /^ironpulse:([^:]+)/i.exec(raw);
+    const cleaned = (qrMatch ? qrMatch[1] : raw).trim();
     const q = cleaned.toLowerCase();
-    const match = membersRef.current.find(
-      (m) =>
-        String(m.code || '').toLowerCase() === q ||
-        String(m.phone || '').includes(cleaned) ||
-        String(m.name || '').toLowerCase().includes(q)
-    );
+    const digitsOnly = cleaned.replace(/\D/g, '');
+    const normDigits = digitsOnly.length === 12 && digitsOnly.startsWith('91') ? digitsOnly.slice(2) : digitsOnly;
+    const match = membersRef.current.find((m) => {
+      const mCode = String(m.code || '').trim().toLowerCase();
+      const mPhoneDigits = String(m.phone || '').replace(/\D/g, '');
+      const mNorm = mPhoneDigits.length === 12 && mPhoneDigits.startsWith('91') ? mPhoneDigits.slice(2) : mPhoneDigits;
+      if (mCode && mCode === q) return true;
+      if (normDigits.length >= 10 && mNorm === normDigits) return true;
+      if (normDigits.length >= 4 && mNorm.endsWith(normDigits)) return true;
+      return q.length >= 2 && String(m.name || '').toLowerCase().includes(q);
+    });
     if (!match) {
       playBeep(false);
       setLastResult({
         ok: false,
+        duplicate: false,
         title: 'Member Nahi Mila',
-        detail: `"${raw}" ke liye koi active ID ya phone match nahi hua.`
+        detail: `"${raw}" ke liye koi valid Member ID, 4+ digit phone, ya naam match nahi hua.`
       });
       return;
     }
     const res = await onRecordCheckIn(match, method);
     if (res) {
       const isAllowed = res.gateResult === 'allowed';
-      playBeep(isAllowed);
+      const isDup = Boolean(res.duplicate);
+      playBeep(isAllowed && !isDup);
       setLastResult({
-        ok: isAllowed,
+        ok: isAllowed && !isDup,
+        duplicate: isDup,
         member: match,
         gateResult: res.gateResult,
-        title: res.duplicate
+        title: isDup
           ? `Pehle se Check-In Hai (${match.name})`
           : isAllowed
             ? `Gate Open — Welcome ${match.name}!`
@@ -279,13 +288,13 @@ export default function AttendanceView({
           </div>
 
           {lastResult ? (
-            <div className={`kiosk-result ${lastResult.ok ? 'allowed' : 'blocked'}`} role="status" aria-live="polite">
+            <div className={`kiosk-result ${lastResult.duplicate ? 'duplicate' : lastResult.ok ? 'allowed' : 'blocked'}`} role="status" aria-live="polite">
               <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
                 <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
                   {lastResult.ok ? (
                     <CheckCircle2 size={22} color="var(--ok)" aria-hidden="true" />
                   ) : (
-                    <ShieldAlert size={22} color="var(--danger)" aria-hidden="true" />
+                    <ShieldAlert size={22} color={lastResult.duplicate ? 'var(--warn)' : 'var(--danger)'} aria-hidden="true" />
                   )}
                   <div>
                     <strong style={{ display: 'block', fontSize: '0.96rem' }}>{lastResult.title}</strong>
@@ -297,7 +306,7 @@ export default function AttendanceView({
                     ) : null}
                   </div>
                 </div>
-                {!lastResult.ok && lastResult.member ? (
+                {!lastResult.ok && !lastResult.duplicate && lastResult.member ? (
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('billing')}>
                     Renew Now
                   </button>

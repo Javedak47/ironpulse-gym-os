@@ -17,6 +17,7 @@ import {
   Bot,
   Briefcase,
   Database,
+  Download,
   Dumbbell,
   ExternalLink,
   LayoutDashboard,
@@ -29,6 +30,7 @@ import {
   Sparkles,
   Sun,
   Users,
+  WifiOff,
   X
 } from 'lucide-react';
 import {
@@ -118,7 +120,24 @@ const COLLECTION_NAMES = [
 ];
 
 export default function App() {
-  const [page, setPage] = useState('dashboard');
+  const [page, setPage] = useState(() => {
+    try {
+      const requested = new URLSearchParams(window.location.search).get('tab');
+      if (requested && FLAT_NAV.some((n) => n.id === requested)) return requested;
+    } catch {
+      // Ignore URL parse errors
+    }
+    return 'dashboard';
+  });
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [installPrompt, setInstallPrompt] = useState(null);
+  const [isAppInstalled, setIsAppInstalled] = useState(() => {
+    try {
+      return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    } catch {
+      return false;
+    }
+  });
   const [portalState] = useState(() => {
     try {
       const token = new URLSearchParams(window.location.search).get('portal');
@@ -277,6 +296,45 @@ export default function App() {
     const active = FLAT_NAV.find((n) => n.id === page);
     document.title = `${active?.label || 'Dashboard'} | IronPulse OS`;
   }, [page]);
+
+  // Network status & PWA install prompt hooks
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    const handleBeforeInstall = (e) => {
+      e.preventDefault();
+      setInstallPrompt(e);
+    };
+    const handleInstalled = () => {
+      setIsAppInstalled(true);
+      setInstallPrompt(null);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleInstalled);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = useCallback(async () => {
+    if (!installPrompt) return;
+    try {
+      installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        toast('IronPulse OS install ho raha hai!', 'ok');
+        setInstallPrompt(null);
+      }
+    } catch {
+      // Ignore canceled prompt
+    }
+  }, [installPrompt, toast]);
 
   const activeGym = user ? cloudGym || previewSeed.gym : previewSeed.gym;
   const activeData = user ? cloudCollections : previewSeed;
@@ -680,6 +738,23 @@ export default function App() {
     }
   };
 
+  const handleSmartSaveMember = useCallback(
+    async (payload, existingId = null) => {
+      const key = phoneKey10(payload?.phone);
+      if (key) {
+        const dupMem = activeData.members.find(
+          (m) => m.id !== existingId && phoneKey10(m?.phone) === key
+        );
+        if (dupMem) {
+          toast(`Duplicate member roka gaya: Phone ${key} pehle se "${dupMem.name}" (${dupMem.code}) mein saved hai.`, 'err');
+          return false;
+        }
+      }
+      return saveDoc('members', payload, existingId, existingId ? 'Member update ho gaya!' : 'Naya member add ho gaya!');
+    },
+    [activeData.members, saveDoc, toast]
+  );
+
   const handleSmartUpsertLead = useCallback(
     async (leadPayload, existingId = null) => {
       const u = await requireAuth();
@@ -920,6 +995,12 @@ export default function App() {
             <p className="topbar-sub">{activeNav.sub}</p>
           </div>
           <div className="topbar-actions">
+            {installPrompt && !isAppInstalled ? (
+              <button type="button" className="btn btn-sm" onClick={handleInstallApp} title="Install App">
+                <Download size={14} aria-hidden="true" />
+                <span className="hide-mobile">Install</span>
+              </button>
+            ) : null}
             <button type="button" className="icon-btn" onClick={toggleQuickTheme} aria-label="Light ya Dark theme badlein" title="Theme Toggle">
               {colorScheme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
             </button>
@@ -937,6 +1018,15 @@ export default function App() {
         </header>
 
         <main className="page-content">
+          {!isOnline ? (
+            <div className="auth-banner no-print" role="status" aria-live="polite">
+              <span>
+                <WifiOff size={15} style={{ display: 'inline', verticalAlign: 'middle', marginInlineEnd: 6 }} aria-hidden="true" />
+                <strong>Offline Mode:</strong> Internet band hai. App shell khula rahega, network aate hi data sync ho jayega.
+              </span>
+            </div>
+          ) : null}
+
           {portalError ? (
             <div className="auth-banner no-print" role="alert">
               <span>{portalError}</span>
@@ -1037,7 +1127,7 @@ export default function App() {
               leads={activeData.leads}
               workouts={activeData.workouts}
               diets={activeData.diets}
-              onSaveMember={(payload, id) => saveDoc('members', payload, id, id ? 'Member update ho gaya!' : 'Naya member add ho gaya!')}
+              onSaveMember={(payload, id) => handleSmartSaveMember(payload, id)}
               onDeleteMember={(m) => removeDoc('members', m, m.name)}
               onToggleFreezeMember={(m) =>
                 saveDoc(
@@ -1193,6 +1283,9 @@ export default function App() {
               hasCloudData={hasCloudData}
               colorScheme={colorScheme}
               onChangeColorScheme={applyColorScheme}
+              canInstallApp={Boolean(installPrompt)}
+              isAppInstalled={isAppInstalled}
+              onInstallApp={handleInstallApp}
               onSaveGym={async (payload) => {
                 const u = await requireAuth();
                 if (!u) return;
@@ -1214,6 +1307,31 @@ export default function App() {
           ) : null}
         </main>
       </div>
+
+      <nav className="mobile-bottom-nav no-print" aria-label="Quick mobile navigation">
+        {[
+          { id: 'dashboard', label: 'Home', icon: LayoutDashboard },
+          { id: 'members', label: 'Members', icon: Users },
+          { id: 'attendance', label: 'QR Scan', icon: QrCode },
+          { id: 'ai_agent', label: 'AI Agent', icon: Sparkles, badge: dupIssuesCount },
+          { id: 'billing', label: 'Billing', icon: ReceiptIndianRupee }
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="mobile-bottom-btn"
+              aria-current={page === item.id ? 'page' : undefined}
+              onClick={() => navigate(item.id)}
+            >
+              <Icon size={19} aria-hidden="true" />
+              <span>{item.label}</span>
+              {item.badge > 0 ? <span className="mobile-nav-dot">{item.badge}</span> : null}
+            </button>
+          );
+        })}
+      </nav>
 
       <div className="toast-region" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (
