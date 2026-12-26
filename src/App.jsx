@@ -95,6 +95,7 @@ import MemberPortalView from './components/MemberPortalView.jsx';
 import PublicAgentView from './components/PublicAgentView.jsx';
 import SettingsView from './components/SettingsView.jsx';
 import Modal from './components/Modal.jsx';
+import AuthGateView from './components/AuthGateView.jsx';
 
 const NAV_GROUPS = [
   {
@@ -206,6 +207,32 @@ export default function App() {
   const [cmdQuery, setCmdQuery] = useState('');
   const [voiceListening, setVoiceListening] = useState(false);
   const [memberInitialSearch, setMemberInitialSearch] = useState('');
+  const [gateMode, setGateMode] = useState(() => {
+    try {
+      const m = new URLSearchParams(window.location.search).get('mode');
+      return m === 'member' ? 'member' : 'owner';
+    } catch {
+      return 'owner';
+    }
+  });
+  const [ownerPreviewMode, setOwnerPreviewMode] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return Boolean(params.get('tab'));
+    } catch {
+      return false;
+    }
+  });
+  const [memberSession, setMemberSession] = useState(() => {
+    try {
+      const raw = localStorage.getItem('ironpulse_member_session_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed?.snapshot ? parsed : null;
+    } catch {
+      return null;
+    }
+  });
 
   // Color scheme state mapped directly to <meta name="color-scheme">
   const [colorScheme, setColorScheme] = useState(() => {
@@ -1198,6 +1225,100 @@ export default function App() {
     if (drawerRef.current?.open) drawerRef.current.close();
   };
 
+  // Refresh persisted live member session from /api/member/me (clears cleanly if expired)
+  useEffect(() => {
+    const token = memberSession?.token;
+    if (!token || memberSession?.demo) return;
+    let active = true;
+    fetch('/api/member/me', {
+      headers: { Authorization: `Bearer ${token}` }
+    })
+      .then(async (resp) => {
+        if (resp.status === 401 && active) {
+          localStorage.removeItem('ironpulse_member_session_v1');
+          setMemberSession(null);
+          return;
+        }
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data?.snapshot && active) {
+          const updated = { token, demo: false, snapshot: data.snapshot };
+          setMemberSession(updated);
+          localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(updated));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [memberSession?.token, memberSession?.demo]);
+
+  const handleMemberLogin = async (memberCode, phone) => {
+    try {
+      const resp = await fetch('/api/member/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberCode, phone })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.snapshot || !data?.token) {
+        return { ok: false, error: data?.error || 'Member ID ya registered mobile number match nahi hua.' };
+      }
+      const nextSession = { token: data.token, demo: false, snapshot: data.snapshot };
+      setMemberSession(nextSession);
+      setOwnerPreviewMode(false);
+      try {
+        localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(nextSession));
+      } catch {
+        // Ignore storage errors
+      }
+      toast(`Swagat hai, ${data.snapshot.name}!`, 'ok');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Server se connect nahi hua. Internet check karein ya Demo Member Pass try karein.' };
+    }
+  };
+
+  const handleMemberDemoLogin = () => {
+    const m = previewSeed.members[0];
+    if (!m) return;
+    const wo = previewSeed.workouts[0];
+    const diet = previewSeed.diets[0];
+    const demoSnapshot = {
+      memberId: m.id,
+      code: m.code,
+      name: m.name,
+      planName: m.planName,
+      expiryDate: m.expiryDate,
+      status: deriveMemberStatus(m),
+      streak: m.streak || 0,
+      trainerName: m.trainerName || '',
+      dueAmount: Number(m.dueAmount || 0),
+      gymName: previewSeed.gym.name,
+      gymPhone: previewSeed.gym.phone,
+      upiId: previewSeed.gym.upiId,
+      workout: wo ? { name: wo.name, scheduleText: wo.scheduleText } : null,
+      diet: diet ? { name: diet.name, calories: diet.calories, proteinG: diet.proteinG, carbsG: diet.carbsG, mealsText: diet.mealsText } : null,
+      recentAttendance: previewSeed.attendance
+        .filter((a) => a.memberId === m.id)
+        .slice(0, 5)
+        .map((a) => ({ dateKey: a.dateKey, checkInAt: a.checkInAt, gateResult: a.gateResult }))
+    };
+    setMemberSession({ token: '', demo: true, snapshot: demoSnapshot });
+    setOwnerPreviewMode(false);
+    toast(`Demo Member Pass khul gaya (${m.code})!`, 'ok');
+  };
+
+  const handleMemberLogout = () => {
+    try {
+      localStorage.removeItem('ironpulse_member_session_v1');
+    } catch {
+      // Ignore storage errors
+    }
+    setMemberSession(null);
+    setGateMode('member');
+    toast('Member logout ho gaya.', 'ok');
+  };
+
   if (publicAgentSnapshot) {
     return (
       <>
@@ -1232,6 +1353,47 @@ export default function App() {
               window.history.replaceState({}, '', cleanUrl);
             }
           }}
+        />
+        <div className="toast-region" aria-live="polite" aria-atomic="true">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>{t.text}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  if (memberSession?.snapshot) {
+    return (
+      <>
+        <MemberPortalView
+          snapshot={memberSession.snapshot}
+          memberMode
+          onToast={toast}
+          onExit={handleMemberLogout}
+        />
+        <div className="toast-region" aria-live="polite" aria-atomic="true">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>{t.text}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  if (authReady && !user && !ownerPreviewMode) {
+    return (
+      <>
+        <AuthGateView
+          initialMode={gateMode}
+          colorScheme={colorScheme}
+          onToggleTheme={toggleQuickTheme}
+          onOwnerSignIn={handleSignIn}
+          onEnterOwnerPreview={() => setOwnerPreviewMode(true)}
+          onMemberLogin={handleMemberLogin}
+          onMemberDemoLogin={handleMemberDemoLogin}
+          authHint={authHint}
+          authFallbackUrl={authFallbackUrl}
         />
         <div className="toast-region" aria-live="polite" aria-atomic="true">
           {toasts.map((t) => (
@@ -1457,11 +1619,23 @@ export default function App() {
           {authReady && !user ? (
             <div className="preview-banner no-print">
               <span>
-                <strong>Preview Mode:</strong> Demo gym data dekh rahe hain. Apna gym save &amp; automate karne ke liye Google se Sign In karein.
+                <strong>Owner Preview Mode:</strong> Demo gym data dekh rahe hain. Live save ke liye Google Sign-In karein.
               </span>
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleSignIn}>
-                <LogIn size={14} aria-hidden="true" /> Sign in with Google
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setGateMode('member');
+                    setOwnerPreviewMode(false);
+                  }}
+                >
+                  Member Login
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleSignIn}>
+                  <LogIn size={14} aria-hidden="true" /> Owner Sign In
+                </button>
+              </div>
             </div>
           ) : null}
 
@@ -1701,6 +1875,8 @@ export default function App() {
               onSignIn={handleSignIn}
               onSignOut={async () => {
                 await signOutUser();
+                setOwnerPreviewMode(false);
+                setGateMode('owner');
                 toast('Sign out ho gaye.', 'ok');
               }}
             />

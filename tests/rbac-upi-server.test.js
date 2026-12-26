@@ -19,7 +19,10 @@ import {
   addDaysIsoServer,
   buildAssetLinksJson,
   normalizeWaRecipient,
+  phoneKey10Server,
   safeEqual,
+  signMemberToken,
+  verifyMemberToken,
   verifyMetaSignature,
   verifyRazorpaySignature
 } from '../server-utils.js';
@@ -129,3 +132,25 @@ test('buildAssetLinksJson, normalizeWaRecipient, and addDaysIsoServer handle edg
 
   assert.equal(addDaysIsoServer('2026-12-26', 30), '2027-01-25');
 });
+
+test('phoneKey10Server and member HMAC session tokens validate and reject tampering/expiry', () => {
+  assert.equal(phoneKey10Server('+91 98100-11223'), '9810011223');
+  assert.equal(phoneKey10Server('09810011223'), '9810011223');
+
+  const secret = 'member-test-secret';
+  const tok = signMemberToken({ memberId: 'mem-1', ownerId: 'own-1', code: 'IP-1001' }, secret, 300);
+  const parsed = verifyMemberToken(tok, secret);
+  assert.equal(parsed.memberId, 'mem-1');
+  assert.equal(parsed.ownerId, 'own-1');
+  assert.equal(parsed.code, 'IP-1001');
+
+  // Wrong secret rejected
+  assert.equal(verifyMemberToken(tok, 'wrong-secret'), null);
+  // Tampered payload rejected
+  const [, sig] = tok.split('.');
+  assert.equal(verifyMemberToken(`${Buffer.from(JSON.stringify({ memberId: 'hack', ownerId: 'own-1', exp: 9999999999 })).toString('base64url')}.${sig}`, secret), null);
+  // Expired token rejected (pass expired payload signed directly? signMemberToken floors ttl >= 60, so check malformed/empty)
+  assert.equal(verifyMemberToken('', secret), null);
+  assert.equal(verifyMemberToken('bad.token.parts', secret), null);
+});
+

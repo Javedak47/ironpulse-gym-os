@@ -68,3 +68,47 @@ export function addDaysIsoServer(isoDate, days) {
   dt.setUTCDate(dt.getUTCDate() + Math.max(0, Number(days) || 0));
   return dt.toISOString().slice(0, 10);
 }
+
+export function phoneKey10Server(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
+  if (digits.length > 10 && digits.startsWith('91')) return digits.slice(-10);
+  return digits;
+}
+
+/**
+ * Creates an HMAC-SHA256 signed stateless session token for authenticated gym members.
+ */
+export function signMemberToken(payload, secret, ttlSec = 86400) {
+  if (!secret || !payload?.memberId || !payload?.ownerId) return '';
+  const body = {
+    memberId: String(payload.memberId),
+    ownerId: String(payload.ownerId),
+    code: String(payload.code || ''),
+    exp: Math.floor(Date.now() / 1000) + Math.max(60, Number(ttlSec) || 86400)
+  };
+  const encoded = Buffer.from(JSON.stringify(body), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyMemberToken(token, secret) {
+  if (!token || !secret) return null;
+  const parts = String(token).split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expected = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  if (!safeEqual(sig, expected)) return null;
+  try {
+    const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!data?.memberId || !data?.ownerId || !data?.exp) return null;
+    if (Math.floor(Date.now() / 1000) > Number(data.exp)) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+

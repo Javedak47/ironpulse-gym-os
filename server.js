@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +10,10 @@ import {
   addDaysIsoServer,
   buildAssetLinksJson,
   normalizeWaRecipient,
+  phoneKey10Server,
   safeEqual,
+  signMemberToken,
+  verifyMemberToken,
   verifyMetaSignature,
   verifyRazorpaySignature
 } from './server-utils.js';
@@ -770,6 +774,121 @@ app.get('/api/automation/digest', async (req, res) => {
   } catch (err) {
     console.error('Digest query failed:', err);
     res.status(500).json({ error: 'Could not compute automation digest.' });
+  }
+});
+
+// Separate Member Portal Authentication (Member ID + exact 10-digit registered phone)
+const memberSessionSecret = process.env.MEMBER_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const allowMemberLogin = createRateLimiter(15, 60000);
+
+async function buildMemberPortalSnapshot(memberDoc) {
+  const m = memberDoc.data() || {};
+  const ownerId = m.ownerId;
+  const [gymSnap, woSnap, dietSnap, attSnap] = await Promise.all([
+    adminDb.collection('gyms').doc(ownerId).get(),
+    adminDb.collection('workouts').where('ownerId', '==', ownerId).limit(30).get(),
+    adminDb.collection('diets').where('ownerId', '==', ownerId).limit(30).get(),
+    adminDb.collection('attendance').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(20).get()
+  ]);
+  const gym = gymSnap.exists ? gymSnap.data() || {} : {};
+  const memberNameLower = String(m.name || '').trim().toLowerCase();
+  const workoutDoc = woSnap.docs
+    .map((d) => d.data())
+    .find((w) => String(w.assignedTo || '').toLowerCase().includes(memberNameLower)) || woSnap.docs[0]?.data();
+  const dietDoc = dietSnap.docs
+    .map((d) => d.data())
+    .find((d) => String(d.assignedTo || '').toLowerCase().includes(memberNameLower)) || dietSnap.docs[0]?.data();
+  const recentAttendance = attSnap.docs
+    .map((d) => d.data())
+    .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))
+    .slice(0, 5)
+    .map((a) => ({
+      dateKey: a.dateKey || '',
+      checkInAt: a.checkInAt || '',
+      gateResult: a.gateResult || 'allowed'
+    }));
+
+  const today = new Date().toISOString().slice(0, 10);
+  const status = m.status === 'frozen' ? 'frozen' : m.expiryDate && m.expiryDate < today ? 'overdue' : m.status || 'active';
+
+  return {
+    memberId: memberDoc.id,
+    code: m.code || '',
+    name: m.name || 'Member',
+    planName: m.planName || 'Membership',
+    expiryDate: m.expiryDate || '',
+    status,
+    streak: Number(m.streak || 0),
+    trainerName: m.trainerName || '',
+    dueAmount: Number(m.dueAmount || 0),
+    gymName: gym.name || 'IronPulse Fitness Studio',
+    gymPhone: gym.phone || '',
+    upiId: gym.upiId || '',
+    workout: workoutDoc
+      ? { name: workoutDoc.name || 'Workout Plan', scheduleText: workoutDoc.scheduleText || '' }
+      : null,
+    diet: dietDoc
+      ? {
+          name: dietDoc.name || 'Diet Plan',
+          calories: Number(dietDoc.calories || 0),
+          proteinG: Number(dietDoc.proteinG || 0),
+          carbsG: Number(dietDoc.carbsG || 0),
+          mealsText: dietDoc.mealsText || ''
+        }
+      : null,
+    recentAttendance
+  };
+}
+
+app.post('/api/member/login', async (req, res) => {
+  if (!allowMemberLogin(getClientIp(req))) {
+    return res.status(429).json({ error: 'Bahut zyada login attempts. 1 minute baad try karein.' });
+  }
+  if (!adminDb) {
+    return res.status(503).json({
+      error: 'Member cloud login abhi unavailable hai. Demo Member Pass try karein.'
+    });
+  }
+  const code = String(req.body?.memberCode || '').trim().toUpperCase().slice(0, 32);
+  const phoneKey = phoneKey10Server(req.body?.phone);
+  if (!code || phoneKey.length < 10) {
+    return res.status(400).json({ error: 'Valid Member ID (e.g. IP-1001) aur 10-digit Mobile Number daalein.' });
+  }
+  try {
+    const snap = await adminDb.collection('members').where('code', '==', code).limit(10).get();
+    const matched = snap.docs.find((d) => safeEqual(phoneKey10Server(d.data()?.phone), phoneKey));
+    if (!matched) {
+      return res.status(401).json({ error: 'Member ID ya registered mobile number match nahi hua.' });
+    }
+    const snapshot = await buildMemberPortalSnapshot(matched);
+    const token = signMemberToken({ memberId: matched.id, ownerId: matched.data().ownerId, code }, memberSessionSecret, 86400);
+    return res.json({ ok: true, token, snapshot });
+  } catch (err) {
+    console.error('Member login error:', err.message);
+    return res.status(500).json({ error: 'Member login check fail hua. Dubara koshish karein.' });
+  }
+});
+
+app.get('/api/member/me', async (req, res) => {
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Cloud service unavailable.' });
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const payload = verifyMemberToken(token, memberSessionSecret);
+  if (!payload) {
+    return res.status(401).json({ error: 'Member session expire ho gaya hai. Dubara login karein.' });
+  }
+  try {
+    const memberDoc = await adminDb.collection('members').doc(payload.memberId).get();
+    if (!memberDoc.exists || memberDoc.data()?.ownerId !== payload.ownerId) {
+      return res.status(401).json({ error: 'Member record nahi mila.' });
+    }
+    const snapshot = await buildMemberPortalSnapshot(memberDoc);
+    return res.json({ ok: true, snapshot });
+  } catch (err) {
+    console.error('Member session refresh error:', err.message);
+    return res.status(500).json({ error: 'Member pass refresh nahi ho saka.' });
   }
 });
 
