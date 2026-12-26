@@ -20,8 +20,11 @@ import {
   buildAssetLinksJson,
   normalizeWaRecipient,
   phoneKey10Server,
+  pickAssignedPlan,
   safeEqual,
   signMemberToken,
+  toIstDateKey,
+  todayIsoIST,
   verifyMemberToken,
   verifyMetaSignature,
   verifyRazorpaySignature
@@ -153,4 +156,29 @@ test('phoneKey10Server and member HMAC session tokens validate and reject tamper
   assert.equal(verifyMemberToken('', secret), null);
   assert.equal(verifyMemberToken('bad.token.parts', secret), null);
 });
+
+test('todayIsoIST rolls over accurately at IST midnight and pickAssignedPlan never leaks other members personal plans', () => {
+  assert.equal(todayIsoIST(new Date('2026-12-26T18:30:00.000Z')), '2026-12-27');
+  assert.equal(todayIsoIST(new Date('2026-12-26T18:29:00.000Z')), '2026-12-26');
+
+  const plans = [
+    { name: 'Aarav Cut', assignedTo: 'Aarav Sharma (IP-1001)' },
+    { name: 'General Beginner', assignedTo: '' }
+  ];
+  assert.equal(pickAssignedPlan(plans, 'aarav sharma', 'IP-1001')?.name, 'Aarav Cut');
+  assert.equal(pickAssignedPlan(plans, 'Priya Verma', 'IP-1002')?.name, 'General Beginner');
+
+  const onlyPersonal = [{ name: 'Aarav Private', assignedTo: 'Aarav Sharma' }];
+  assert.equal(pickAssignedPlan(onlyPersonal, 'Priya Verma', 'IP-1002'), null);
+});
+
+test('toIstDateKey converts UTC timestamps to IST date while preserving plain YYYY-MM-DD', () => {
+  assert.equal(toIstDateKey('2026-12-26T20:00:00.000Z'), '2026-12-27');
+  assert.equal(toIstDateKey('2026-12-26T18:29:59.000Z'), '2026-12-26');
+  assert.equal(toIstDateKey('2026-12-26T18:30:00.000Z'), '2026-12-27');
+  assert.equal(toIstDateKey('2026-12-25'), '2026-12-25');
+  assert.equal(toIstDateKey(''), '');
+  assert.equal(addDaysIsoServer(null, 0), todayIsoIST());
+});
+
 

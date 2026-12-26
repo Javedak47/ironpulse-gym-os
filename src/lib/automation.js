@@ -1,7 +1,29 @@
 // IronPulse OS — Gym Automation Engine & Analytics Utilities
 
-export function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+export function todayISO(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+export function toISTDateKey(value) {
+  if (!value) return '';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : todayISO(value);
+  }
+  const str = String(value).trim();
+  if (!str) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) return str.slice(0, 10);
+  return todayISO(parsed);
 }
 
 export function addDaysISO(baseDateStr, days) {
@@ -23,7 +45,7 @@ export function isCountablePayment(payment) {
   return Boolean(payment) && payment.status !== 'refunded';
 }
 
-export function nextInvoiceNo(payments = [], year = new Date().getUTCFullYear()) {
+export function nextInvoiceNo(payments = [], year = Number(todayISO().slice(0, 4))) {
   const prefix = `IP-${year}-`;
   let maxSeq = 100;
   for (const p of payments) {
@@ -67,7 +89,9 @@ export function formatTimeShort(isoStr) {
 
 export function normalizeIndianPhone(phone) {
   const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
   if (digits.length === 10) return '91' + digits;
+  if (digits.length === 11 && digits.startsWith('0')) return '91' + digits.slice(1);
   if (digits.startsWith('91') && digits.length === 12) return digits;
   return digits;
 }
@@ -161,7 +185,7 @@ export function evaluateAutomations({
 
   const alreadyQueued = new Set(
     existingLogs
-      .filter((l) => String(l.triggeredAt || '').slice(0, 10) === today)
+      .filter((l) => toISTDateKey(l.triggeredAt) === today)
       .map((l) => `${l.ruleId}:${l.targetId}`)
   );
 

@@ -232,9 +232,11 @@ export default function AutomationsView({
                   <button type="button" className="btn btn-sm" onClick={() => openEdit(rule)}>
                     <Edit2 size={13} aria-hidden="true" /> Edit
                   </button>
-                  <button type="button" className="icon-btn" onClick={() => onDeleteRule(rule)} aria-label="Rule delete" style={{ color: 'var(--danger)' }}>
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
+                  {onDeleteRule ? (
+                    <button type="button" className="icon-btn" onClick={() => onDeleteRule(rule)} aria-label="Rule delete" style={{ color: 'var(--danger)' }}>
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  ) : null}
                 </div>
               </div>
             </div>

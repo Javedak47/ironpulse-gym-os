@@ -3,12 +3,14 @@
 // Optional live Gemini Helium upgrade is wired on /api/ai-agent/chat when GEMINI_API_KEY is configured.
 
 import {
+  addDaysISO,
   buildWhatsAppUrl,
   daysBetween,
   deriveMemberStatus,
   evaluateAutomations,
   formatDateShort,
   formatINR,
+  toISTDateKey,
   todayISO
 } from './automation.js';
 
@@ -175,7 +177,7 @@ export function auditDuplicates({ members = [], leads = [], automationLogs = [],
   // 3. Duplicate automation logs sent/queued on the same day for same rule & target/phone
   const logsByKey = new Map();
   for (const log of automationLogs) {
-    const dateKey = String(log?.triggeredAt || '').slice(0, 10) || today;
+    const dateKey = toISTDateKey(log?.triggeredAt) || today;
     const contactKey = phoneKey10(log?.phone) || String(log?.targetId || '').trim();
     if (!contactKey) continue;
     const k = `${dateKey}:${log.ruleId || 'rule'}:${contactKey}`;
@@ -249,7 +251,7 @@ export function buildAiAlertOutreachPlan({
   const seenToday = new Set();
 
   for (const l of existingLogs) {
-    if (String(l?.triggeredAt || '').slice(0, 10) !== today) continue;
+    if (toISTDateKey(l?.triggeredAt) !== today) continue;
     const cat = alertCategoryForRule({ triggerType: ruleMap.get(l.ruleId)?.triggerType || l.ruleId, ruleId: l.ruleId });
     const contact = phoneKey10(l.phone) || String(l.targetId || '');
     if (contact) seenToday.add(`${cat}:${contact}`);
@@ -507,7 +509,7 @@ export function buildSmartAgentReply({
       source: hasPublicOnly ? 'whatsapp' : 'walk-in',
       interest: goal,
       trialDate: /tomorrow|kal/i.test(slot)
-        ? new Date(Date.now() + 86400000).toISOString().slice(0, 10)
+        ? addDaysISO(today, 1)
         : today,
       followUpDate: today,
       stage: 'trial_booked',

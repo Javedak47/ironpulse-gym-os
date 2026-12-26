@@ -251,9 +251,11 @@ export default function FitnessView({
                   <button type="button" className="icon-btn" onClick={() => openEditWorkout(wo)} aria-label={`${wo.name} edit karein`}>
                     <Edit2 size={14} aria-hidden="true" />
                   </button>
-                  <button type="button" className="icon-btn" onClick={() => onDeleteWorkout(wo)} aria-label={`Delete ${wo.name}`} style={{ color: 'var(--danger)' }}>
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
+                  {onDeleteWorkout ? (
+                    <button type="button" className="icon-btn" onClick={() => onDeleteWorkout(wo)} aria-label={`Delete ${wo.name}`} style={{ color: 'var(--danger)' }}>
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  ) : null}
                 </div>
               </div>
               <pre style={{ margin: 0, padding: 12, borderRadius: 8, background: 'var(--surface-2)', fontSize: '0.82rem', fontFamily: 'var(--font-sans)', whiteSpace: 'pre-wrap' }}>
@@ -283,9 +285,11 @@ export default function FitnessView({
                   <button type="button" className="icon-btn" onClick={() => openEditDiet(d)} aria-label={`${d.name} edit karein`}>
                     <Edit2 size={14} aria-hidden="true" />
                   </button>
-                  <button type="button" className="icon-btn" onClick={() => onDeleteDiet(d)} aria-label={`Delete ${d.name}`} style={{ color: 'var(--danger)' }}>
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
+                  {onDeleteDiet ? (
+                    <button type="button" className="icon-btn" onClick={() => onDeleteDiet(d)} aria-label={`Delete ${d.name}`} style={{ color: 'var(--danger)' }}>
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  ) : null}
                 </div>
               </div>
               <div className="chip-row tabular">

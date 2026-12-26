@@ -499,9 +499,13 @@ export default function AiAgentView({
                       <div key={l.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span>{l.name} — {l.stage} ({l.phone})</span>
                         {idx > 0 ? (
-                          <button type="button" className="btn btn-danger btn-sm" onClick={() => onDeleteLead?.(l)}>
-                            <Trash2 size={13} aria-hidden="true" /> Duplicate Hatayein
-                          </button>
+                          onDeleteLead ? (
+                            <button type="button" className="btn btn-danger btn-sm" onClick={() => onDeleteLead(l)}>
+                              <Trash2 size={13} aria-hidden="true" /> Duplicate Hatayein
+                            </button>
+                          ) : (
+                            <span className="badge badge-warn">Duplicate (Owner only)</span>
+                          )
                         ) : (
                           <span className="badge badge-ok">Keep</span>
                         )}

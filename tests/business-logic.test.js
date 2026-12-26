@@ -17,6 +17,7 @@ import {
   nextInvoiceNo,
   nextMemberCode,
   normalizeIndianPhone,
+  toISTDateKey,
   todayISO
 } from '../src/lib/automation.js';
 import { buildSeedData } from '../src/lib/seedData.js';
@@ -93,9 +94,14 @@ test('formatINR and phone/WhatsApp helpers format Indian values correctly', () =
   assert.equal(formatINR(125000), '₹1,25,000');
   assert.equal(formatINR(0), '₹0');
   assert.equal(normalizeIndianPhone('98765 43210'), '919876543210');
+  assert.equal(normalizeIndianPhone('09876543210'), '919876543210');
   assert.equal(normalizeIndianPhone('+91-9876543210'), '919876543210');
+  assert.equal(normalizeIndianPhone(''), '');
   assert.equal(buildWhatsAppUrl('9876543210', 'Hi Rahul!'), 'https://wa.me/919876543210?text=Hi%20Rahul!');
   assert.equal(buildWhatsAppUrl('', 'Hi!'), 'https://wa.me/?text=Hi!');
+  // 20:00 UTC is 01:30 AM next day in India (IST = UTC+05:30)
+  assert.equal(todayISO(new Date('2026-12-26T20:00:00.000Z')), '2026-12-27');
+  assert.equal(todayISO(new Date('2026-12-26T18:00:00.000Z')), '2026-12-26');
 });
 
 test('deriveMemberStatus handles frozen, overdue, expiring, and active states', () => {
@@ -238,5 +244,15 @@ test('buildCsvString neutralizes formula injection and preserves union of row he
   assert.equal(lines[1], 'Rahul,"\'=CMD(""calc"")",');
   assert.equal(lines[2], "'+919876543210,'-200,'@admin");
   assert.equal(lines[3], '"Aarti, ""Pro""",\'\tSUM(A1),');
+});
+
+test('toISTDateKey converts UTC timestamps to IST date while preserving plain YYYY-MM-DD', () => {
+  assert.equal(toISTDateKey('2026-12-26T20:00:00.000Z'), '2026-12-27');
+  assert.equal(toISTDateKey('2026-12-26T18:29:59.000Z'), '2026-12-26');
+  assert.equal(toISTDateKey('2026-12-26T18:30:00.000Z'), '2026-12-27');
+  assert.equal(toISTDateKey('2026-12-25'), '2026-12-25');
+  assert.equal(toISTDateKey(''), '');
+  assert.equal(toISTDateKey(null), '');
+  assert.equal(toISTDateKey(new Date('2026-12-26T20:00:00.000Z')), '2026-12-27');
 });
 

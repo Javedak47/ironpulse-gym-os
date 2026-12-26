@@ -667,26 +667,68 @@ export default function MembersView({
         title="Digital Member QR Pass &amp; Portal"
         footer={
           idCardMember ? (() => {
-            const firstName = String(idCardMember.name || '').split(' ')[0];
-            const wo = workouts.find((w) => String(w.assignedTo || '').includes(firstName)) || workouts[0] || null;
-            const dt = diets.find((d) => String(d.assignedTo || '').includes(firstName)) || diets[0] || null;
+            const nameLower = String(idCardMember.name || '').trim().toLowerCase();
+            const firstLower = nameLower.split(' ')[0] || '';
+            const codeLower = String(idCardMember.code || '').trim().toLowerCase();
+            const pickPlan = (list) =>
+              list.find((p) => {
+                const t = String(p.assignedTo || '').trim().toLowerCase();
+                if (!t) return false;
+                return (
+                  (codeLower && t.includes(codeLower)) ||
+                  (nameLower && t.includes(nameLower)) ||
+                  (firstLower.length >= 3 && t.split(/[\s,;/|]+/).includes(firstLower))
+                );
+              }) ||
+              list.find((p) => !String(p.assignedTo || '').trim()) ||
+              null;
+            const wo = pickPlan(workouts);
+            const dt = pickPlan(diets);
             const snapshot = {
               gymName: gym?.name || 'IronPulse Fitness Studio',
               gymPhone: gym?.phone || '',
+              gymAddress: gym?.address || '',
+              gymCity: gym?.city || '',
+              openTime: gym?.openTime || '05:30',
+              closeTime: gym?.closeTime || '22:30',
               upiId: gym?.upiId || '',
+              upiPayeeName: gym?.upiPayeeName || gym?.name || 'IronPulse Fitness Studio',
               memberId: idCardMember.id,
               code: idCardMember.code,
               name: idCardMember.name,
+              goal: idCardMember.goal || 'Fitness',
+              locker: idCardMember.locker || '',
               planName: idCardMember.planName,
+              startDate: idCardMember.startDate || '',
               expiryDate: idCardMember.expiryDate,
               dueAmount: Number(idCardMember.dueAmount || 0),
               status: deriveMemberStatus(idCardMember, today),
               streak: Number(idCardMember.streak || 0),
+              totalVisits: Number(idCardMember.totalVisits || 0),
               trainerName: idCardMember.trainerName || 'Floor',
-              workout: wo ? { name: wo.name, scheduleText: wo.scheduleText } : null,
-              diet: dt ? { name: dt.name, calories: dt.calories, proteinG: dt.proteinG, carbsG: dt.carbsG, mealsText: dt.mealsText } : null
+              workout: wo
+                ? {
+                    name: wo.name,
+                    goal: wo.goal || '',
+                    level: wo.level || '',
+                    daysPerWeek: Number(wo.daysPerWeek || 0),
+                    scheduleText: wo.scheduleText
+                  }
+                : null,
+              diet: dt
+                ? {
+                    name: dt.name,
+                    type: dt.type || '',
+                    calories: dt.calories,
+                    proteinG: dt.proteinG,
+                    carbsG: dt.carbsG,
+                    fatsG: dt.fatsG || 0,
+                    mealsText: dt.mealsText
+                  }
+                : null
             };
             const portalUrl = `${window.location.origin}/?portal=${encodePortalPayload(snapshot)}`;
+            const loginUrl = `${window.location.origin}/?mode=member`;
             return (
               <>
                 <button type="button" className="btn btn-sm" onClick={() => onOpenPortal?.(snapshot)}>
@@ -694,11 +736,14 @@ export default function MembersView({
                 </button>
                 <a
                   className="btn btn-whatsapp btn-sm"
-                  href={buildWhatsAppUrl(idCardMember.phone, `Namaste ${idCardMember.name} ji! Aapka ${snapshot.gymName} Digital Pass, Workout & Diet Portal link: ${portalUrl}`)}
+                  href={buildWhatsAppUrl(
+                    idCardMember.phone,
+                    `Namaste ${idCardMember.name} ji! ${snapshot.gymName} Member App login karein:\nLink: ${loginUrl}\nMember ID: ${idCardMember.code}\nMobile: ${idCardMember.phone}\n\nDirect Pass: ${portalUrl}`
+                  )}
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  <MessageCircle size={14} aria-hidden="true" /> Share Link
+                  <MessageCircle size={14} aria-hidden="true" /> Send App Login
                 </a>
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
                   <Printer size={14} aria-hidden="true" /> Print

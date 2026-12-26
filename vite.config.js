@@ -12,7 +12,8 @@ export default defineConfig({
           firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
           react: ['react', 'react-dom'],
           media: ['jsqr', 'qrcode', 'lucide-react'],
-          engines: ['./src/lib/automation.js', './src/lib/aiAgent.js', './src/lib/proTools.js', './src/lib/rbac.js']
+          engines: ['./src/lib/automation.js', './src/lib/aiAgent.js', './src/lib/proTools.js', './src/lib/rbac.js'],
+          portal: ['./src/components/MemberPortalView.jsx', './src/components/AuthGateView.jsx']
         }
       }
     }

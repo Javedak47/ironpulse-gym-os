@@ -54,6 +54,7 @@ import {
   evaluateAutomations,
   nextInvoiceNo,
   nextMemberCode,
+  toISTDateKey,
   todayISO
 } from './lib/automation.js';
 import {
@@ -680,7 +681,7 @@ export default function App() {
       const batch = writeBatch(db);
       batch.set(doc(collection(db, 'attendance')), attPayload);
       if (gateResult === 'allowed') {
-        const lastDate = String(member.lastCheckIn || '').slice(0, 10);
+        const lastDate = toISTDateKey(member.lastCheckIn);
         const nextStreak = lastDate === today ? Number(member.streak || 0) : Number(member.streak || 0) + 1;
         batch.update(doc(db, 'members', member.id), {
           lastCheckIn: nowIso,
@@ -705,10 +706,11 @@ export default function App() {
 
   const handleSavePayment = async (payPayload, member, plan, extendMembership, opts = {}) => {
     const u = await requireAuth();
-    if (!u) return false;
+    if (!u) return null;
     try {
       const batch = writeBatch(db);
-      batch.set(doc(collection(db, 'payments')), { ...payPayload, ownerId: u.uid });
+      const payDocRef = doc(collection(db, 'payments'));
+      batch.set(payDocRef, { ...payPayload, ownerId: u.uid });
       if (extendMembership && member && plan) {
         const baseDate = member.expiryDate && member.expiryDate > todayISO() ? member.expiryDate : todayISO();
         const nextExp = addDaysISO(baseDate, plan.durationDays || 30);
@@ -733,11 +735,11 @@ export default function App() {
       }
       await batch.commit();
       toast(`Invoice ${payPayload.invoiceNo} (${payPayload.status}) save ho gaya!`, 'ok');
-      return true;
+      return { ...payPayload, id: payDocRef.id, ownerId: u.uid };
     } catch (err) {
       toast('Payment save nahi ho saka.', 'err');
       handleFirestoreError(err, OperationType.WRITE, 'payments');
-      return false;
+      return null;
     }
   };
 
@@ -1170,7 +1172,7 @@ export default function App() {
     const today = todayISO();
     const seen = new Set(
       activeData.automationLogs
-        .filter((l) => String(l.triggeredAt || '').slice(0, 10) === today)
+        .filter((l) => toISTDateKey(l.triggeredAt) === today)
         .map((l) => `${l.ruleId || ''}:${phoneKey10(l.phone) || l.targetId || ''}`)
     );
 
@@ -1793,7 +1795,7 @@ export default function App() {
               automations={activeData.automations}
               automationLogs={activeData.automationLogs}
               onUpsertLead={(payload) => handleSmartUpsertLead(payload, null)}
-              onDeleteLead={(l) => removeDoc('leads', l, l.name)}
+              onDeleteLead={rbacCanDelete(activeRole) ? (l) => removeDoc('leads', l, l.name) : null}
               onMarkLeadConverted={(l) => saveDoc('leads', { stage: 'converted' }, l.id, `${l.name} converted mark ho gaya (duplicate cleared)!`)}
               onQueueOutreach={handleQueueAiOutreach}
               onOpenPublicAgent={(snap) => setPublicAgentSnapshot(snap)}
@@ -1815,7 +1817,7 @@ export default function App() {
                 saveDoc('automations', { enabled: !rule.enabled }, rule.id, `${rule.name} ${rule.enabled ? 'band' : 'ON'} ho gaya!`)
               }
               onSaveRule={(payload, id) => saveDoc('automations', payload, id, id ? 'Rule update ho gaya!' : 'Naya automation rule save!')}
-              onDeleteRule={(r) => removeDoc('automations', r, r.name)}
+              onDeleteRule={rbacCanDelete(activeRole) ? (r) => removeDoc('automations', r, r.name) : null}
               onUpdateLogStatus={(log, status) =>
                 saveDoc('automationLogs', { status, sentAt: status === 'sent' ? new Date().toISOString() : '' }, log.id, 'Status update ho gaya!')
               }
@@ -1831,11 +1833,11 @@ export default function App() {
               diets={activeData.diets}
               progress={activeData.progress}
               onSaveWorkout={(w, id) => saveDoc('workouts', w, id, id ? 'Workout split update ho gaya!' : 'Workout split save ho gaya!')}
-              onDeleteWorkout={(w) => removeDoc('workouts', w, w.name)}
+              onDeleteWorkout={rbacCanDelete(activeRole) ? (w) => removeDoc('workouts', w, w.name) : null}
               onSaveDiet={(d, id) => saveDoc('diets', d, id, id ? 'Diet plan update ho gaya!' : 'Diet plan save ho gaya!')}
-              onDeleteDiet={(d) => removeDoc('diets', d, d.name)}
+              onDeleteDiet={rbacCanDelete(activeRole) ? (d) => removeDoc('diets', d, d.name) : null}
               onSaveProgress={(pr, id) => saveDoc('progress', pr, id, id ? 'Measurement log update ho gaya!' : 'Measurement log save ho gaya!')}
-              onDeleteProgress={(pr) => removeDoc('progress', pr, `${pr.memberName} (${pr.date})`)}
+              onDeleteProgress={rbacCanDelete(activeRole) ? (pr) => removeDoc('progress', pr, `${pr.memberName} (${pr.date})`) : null}
             />
           ) : null}
 

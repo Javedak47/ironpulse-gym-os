@@ -63,7 +63,7 @@ export function normalizeWaRecipient(phone) {
 export function addDaysIsoServer(isoDate, days) {
   const base = /^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ''))
     ? String(isoDate)
-    : new Date().toISOString().slice(0, 10);
+    : todayIsoIST();
   const dt = new Date(`${base}T00:00:00.000Z`);
   dt.setUTCDate(dt.getUTCDate() + Math.max(0, Number(days) || 0));
   return dt.toISOString().slice(0, 10);
@@ -111,4 +111,56 @@ export function verifyMemberToken(token, secret) {
     return null;
   }
 }
+
+export function todayIsoIST(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+export function toIstDateKey(value) {
+  if (!value) return '';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : todayIsoIST(value);
+  }
+  const str = String(value).trim();
+  if (!str) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
+  const parsed = new Date(str);
+  if (Number.isNaN(parsed.getTime())) return str.slice(0, 10);
+  return todayIsoIST(parsed);
+}
+
+/**
+ * Picks a member's own assigned workout/diet plan first, then an unassigned general template.
+ * Never returns another named member's personal plan.
+ */
+export function pickAssignedPlan(plans = [], memberName = '', memberCode = '') {
+  const nameLower = String(memberName || '').trim().toLowerCase();
+  const firstLower = nameLower.split(' ')[0] || '';
+  const codeLower = String(memberCode || '').trim().toLowerCase();
+  const list = Array.isArray(plans) ? plans.filter(Boolean) : [];
+
+  const exact = list.find((p) => {
+    const target = String(p.assignedTo || '').trim().toLowerCase();
+    if (!target) return false;
+    return (
+      (codeLower && target.includes(codeLower)) ||
+      (nameLower && target.includes(nameLower)) ||
+      (firstLower.length >= 3 && target.split(/[\s,;/|]+/).includes(firstLower))
+    );
+  });
+  if (exact) return exact;
+
+  // Safe fallback: only unassigned/general templates
+  return list.find((p) => !String(p.assignedTo || '').trim()) || null;
+}
+
 

@@ -35,6 +35,7 @@ import {
   formatDateShort,
   formatINR,
   formatTimeShort,
+  toISTDateKey,
   todayISO
 } from '../lib/automation.js';
 import QrCodeImg from './QrCode.jsx';
@@ -46,17 +47,21 @@ function milestoneForStreak(streak = 0, visits = 0) {
   return { label: 'Rising Starter', color: '#fb923c' };
 }
 
+let sharedTimerCtx = null;
 function playTimerBeep() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedTimerCtx || sharedTimerCtx.state === 'closed') sharedTimerCtx = new AudioCtx();
+    if (sharedTimerCtx.state === 'suspended') sharedTimerCtx.resume().catch(() => {});
+    const osc = sharedTimerCtx.createOscillator();
+    const gain = sharedTimerCtx.createGain();
     osc.frequency.value = 880;
     gain.gain.value = 0.08;
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(sharedTimerCtx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.25);
+    osc.stop(sharedTimerCtx.currentTime + 0.25);
   } catch {
     // Ignore audio errors
   }
@@ -111,7 +116,7 @@ export default function MemberPortalView({
     const hitSet = new Set(
       recentCheckIns
         .filter((a) => a.gateResult === 'allowed')
-        .map((a) => String(a.dateKey || a.checkInAt || '').slice(0, 10))
+        .map((a) => toISTDateKey(a.dateKey || a.checkInAt))
     );
     const out = [];
     for (let i = 6; i >= 0; i -= 1) {
@@ -158,6 +163,8 @@ export default function MemberPortalView({
   const gymWaUrl = snapshot.gymPhone
     ? buildWhatsAppUrl(snapshot.gymPhone, `Namaste ${snapshot.gymName || 'Gym'} team! Main ${snapshot.name} (${snapshot.code}) bol raha/rahi hoon.`)
     : '';
+
+  const gymTel = String(snapshot.gymPhone || '').replace(/[^\d+]/g, '');
 
   const fmtTimer = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`;
 
@@ -233,6 +240,21 @@ export default function MemberPortalView({
               </div>
             </section>
 
+            {dueAmount > 0 || (snapshot.expiryDate && daysLeft <= 7) ? (
+              <div className="auth-banner no-print" role="status">
+                <span>
+                  {dueAmount > 0
+                    ? `Pending fee ${formatINR(dueAmount)} baki hai.`
+                    : daysLeft < 0
+                      ? `Membership ${Math.abs(daysLeft)} din overdue hai — renew karein!`
+                      : `Membership ${daysLeft} din mein expire ho rahi hai.`}
+                </span>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setTab('fees')}>
+                  {dueAmount > 0 ? 'Pay Now' : 'Renew'}
+                </button>
+              </div>
+            ) : null}
+
             <section className="member-stats-row" aria-label="My fitness stats">
               <div className="member-stat-box">
                 <strong className="tabular" style={{ color: 'var(--brand)' }}>{snapshot.streak || 0}d</strong>
@@ -269,8 +291,8 @@ export default function MemberPortalView({
               <button type="button" className="member-quick-btn" onClick={() => setTab('diet')}>
                 <Utensils size={20} color="var(--ok)" aria-hidden="true" /> Diet Plan
               </button>
-              {snapshot.gymPhone ? (
-                <a className="member-quick-btn" href={`tel:${snapshot.gymPhone}`}>
+              {gymTel ? (
+                <a className="member-quick-btn" href={`tel:${gymTel}`}>
                   <Phone size={20} color="var(--info)" aria-hidden="true" /> Call Gym
                 </a>
               ) : (
@@ -617,8 +639,8 @@ export default function MemberPortalView({
                 {snapshot.gymPhone ? <><br />Phone: <strong>{snapshot.gymPhone}</strong></> : null}
               </p>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {snapshot.gymPhone ? (
-                  <a className="btn btn-sm" href={`tel:${snapshot.gymPhone}`}>
+                {gymTel ? (
+                  <a className="btn btn-sm" href={`tel:${gymTel}`}>
                     <Phone size={14} aria-hidden="true" /> Call Gym
                   </a>
                 ) : null}

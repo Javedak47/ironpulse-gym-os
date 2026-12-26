@@ -1,7 +1,7 @@
 // IronPulse OS — Pro & High-Tech Analytics, Import/Backup, GSTR-1, Locker & Voice Command Engine
 // Zero external dependencies; 100% deterministic & unit-testable.
 
-import { addDaysISO, daysBetween, deriveMemberStatus, isCountablePayment, todayISO } from './automation.js';
+import { addDaysISO, daysBetween, deriveMemberStatus, isCountablePayment, toISTDateKey, todayISO } from './automation.js';
 import { phoneKey10 } from './aiAgent.js';
 
 // ==================== 1. CSV PARSER & BULK MEMBER IMPORT ====================
@@ -363,7 +363,7 @@ export function predictChurnRisk(member, attendance = [], today = todayISO()) {
   }
 
   if (member.lastCheckIn) {
-    const absentDays = Math.max(0, daysBetween(String(member.lastCheckIn).slice(0, 10), today));
+    const absentDays = Math.max(0, daysBetween(toISTDateKey(member.lastCheckIn), today));
     if (absentDays >= 14) {
       score += 32;
       reasons.push(`${absentDays} din se absent`);

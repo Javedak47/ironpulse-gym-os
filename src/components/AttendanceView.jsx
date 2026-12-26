@@ -23,18 +23,22 @@ import {
   todayISO
 } from '../lib/automation.js';
 
+let sharedBeepCtx = null;
 function playBeep(ok) {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedBeepCtx || sharedBeepCtx.state === 'closed') sharedBeepCtx = new AudioCtx();
+    if (sharedBeepCtx.state === 'suspended') sharedBeepCtx.resume().catch(() => {});
+    const osc = sharedBeepCtx.createOscillator();
+    const gain = sharedBeepCtx.createGain();
     osc.type = ok ? 'sine' : 'square';
     osc.frequency.value = ok ? 820 : 240;
     gain.gain.value = 0.08;
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(sharedBeepCtx.destination);
     osc.start();
-    osc.stop(ctx.currentTime + (ok ? 0.14 : 0.3));
+    osc.stop(sharedBeepCtx.currentTime + (ok ? 0.14 : 0.3));
   } catch {
     // Ignore audio errors when autoplay is blocked
   }
@@ -73,6 +77,7 @@ export default function AttendanceView({
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const rafRef = useRef(0);
+  const nfcReaderRef = useRef(null);
   const lastCodeRef = useRef({ code: '', ts: 0 });
   const membersRef = useRef(members);
 
@@ -89,6 +94,10 @@ export default function AttendanceView({
   const capacityPct = Math.min(100, Math.round((insideNowCount / capacityMax) * 100));
 
   const startNfc = async () => {
+    if (nfcReaderRef.current) {
+      setNfcNote('NFC Scanner pehle se LIVE hai — NFC card phone ke peeche tap karein.');
+      return;
+    }
     setNfcNote('');
     if (!('NDEFReader' in window)) {
       setNfcNote('Web NFC sirf Android Chrome par supported hai (NFC card/sticker tap ke liye).');
@@ -97,6 +106,7 @@ export default function AttendanceView({
     try {
       const reader = new window.NDEFReader();
       await reader.scan();
+      nfcReaderRef.current = reader;
       setNfcActive(true);
       setNfcNote('NFC Scanner LIVE — Member ka NFC card/tag phone ke peeche tap karein.');
       reader.addEventListener('reading', ({ message, serialNumber }) => {
@@ -115,6 +125,7 @@ export default function AttendanceView({
         processQrCode(code || serialNumber || '', 'nfc');
       });
     } catch (err) {
+      nfcReaderRef.current = null;
       setNfcActive(false);
       setNfcNote(err?.message || 'NFC permission denied ya disabled hai.');
     }

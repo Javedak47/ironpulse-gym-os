@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Copy,
   Download,
@@ -168,6 +168,12 @@ export default function BillingView({
     setPayModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!canViewFinance && subTab === 'expenses') {
+      setSubTab('payments');
+    }
+  }, [canViewFinance, subTab]);
+
   const submitPayment = async (e) => {
     e.preventDefault();
     const member = members.find((m) => m.id === payForm.memberId);
@@ -200,10 +206,10 @@ export default function BillingView({
       notes: (payForm.notes || (safeStatus === 'partial' ? `Partial collected ₹${collected}` : safeStatus === 'pending' ? 'Balance pending' : 'Membership renewal')).slice(0, 300),
       createdAt: new Date().toISOString()
     };
-    const ok = await onSavePayment(payload, member, plan, payForm.extendMembership, { paidNow: collected });
-    if (ok) {
+    const saved = await onSavePayment(payload, member, plan, payForm.extendMembership, { paidNow: collected });
+    if (saved) {
       setPayModalOpen(false);
-      setInvoicePay(payload);
+      setInvoicePay(typeof saved === 'object' && saved?.id ? saved : payload);
     }
   };
 
@@ -441,9 +447,13 @@ export default function BillingView({
                   <td data-label="Date" className="tabular">{formatDateShort(e.date)}</td>
                   <td data-label="Amount" className="tabular text-warn"><strong>{formatINR(e.amount)}</strong></td>
                   <td data-label="Action">
-                    <button type="button" className="icon-btn" onClick={() => onDeleteExpense(e)} aria-label="Expense delete" style={{ color: 'var(--danger)' }}>
-                      <Trash2 size={14} aria-hidden="true" />
-                    </button>
+                    {canDelete ? (
+                      <button type="button" className="icon-btn" onClick={() => onDeleteExpense(e)} aria-label="Expense delete" style={{ color: 'var(--danger)' }}>
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <span className="field-hint">—</span>
+                    )}
                   </td>
                 </tr>
               ))}

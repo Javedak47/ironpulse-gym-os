@@ -11,8 +11,11 @@ import {
   buildAssetLinksJson,
   normalizeWaRecipient,
   phoneKey10Server,
+  pickAssignedPlan,
   safeEqual,
   signMemberToken,
+  toIstDateKey,
+  todayIsoIST,
   verifyMemberToken,
   verifyMetaSignature,
   verifyRazorpaySignature
@@ -399,7 +402,7 @@ app.post('/api/automation/cron', async (req, res) => {
 
   const dryRun = req.body?.dryRun !== false;
   const targetOwnerId = String(req.body?.ownerId || '').trim();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIsoIST();
   const todayMs = new Date(`${today}T00:00:00.000Z`).getTime();
 
   try {
@@ -438,7 +441,7 @@ app.post('/api/automation/cron', async (req, res) => {
         const sentToday = new Set();
         existingSnap.forEach((d) => {
           const l = d.data();
-          if (String(l.triggeredAt || '').slice(0, 10) === today) {
+          if (toIstDateKey(l.triggeredAt) === today) {
             sentToday.add(`${l.ruleId || ''}:${l.targetId || ''}`);
           }
         });
@@ -633,7 +636,7 @@ app.post('/api/payments/razorpay/webhook', async (req, res) => {
   }
 
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIsoIST();
     const outcome = await adminDb.runTransaction(async (tx) => {
       const payRefDoc = adminDb.collection('payments').doc(paymentId);
       const paySnap = await tx.get(payRefDoc);
@@ -641,6 +644,15 @@ app.post('/api/payments/razorpay/webhook', async (req, res) => {
       const payData = paySnap.data() || {};
       if (payData.ownerId !== ownerId) return 'owner_mismatch';
       if (payData.status === 'paid') return 'already_paid';
+      if (payData.status === 'refunded') return 'already_refunded';
+
+      // Firestore transactions require ALL reads before ANY writes
+      let memRef = null;
+      let memSnap = null;
+      if (memberId && durationDays > 0) {
+        memRef = adminDb.collection('members').doc(memberId);
+        memSnap = await tx.get(memRef);
+      }
 
       tx.update(payRefDoc, {
         status: 'paid',
@@ -649,19 +661,15 @@ app.post('/api/payments/razorpay/webhook', async (req, res) => {
         reference: payRef || payData.reference || 'RAZORPAY'
       });
 
-      if (memberId && durationDays > 0) {
-        const memRef = adminDb.collection('members').doc(memberId);
-        const memSnap = await tx.get(memRef);
-        if (memSnap.exists && memSnap.data()?.ownerId === ownerId) {
-          const curExp = String(memSnap.data()?.expiryDate || '');
-          const baseDate = curExp > today ? curExp : today;
-          tx.update(memRef, {
-            expiryDate: addDaysIsoServer(baseDate, durationDays),
-            dueAmount: 0,
-            status: 'active',
-            updatedAt: new Date().toISOString()
-          });
-        }
+      if (memRef && memSnap?.exists && memSnap.data()?.ownerId === ownerId) {
+        const curExp = String(memSnap.data()?.expiryDate || '');
+        const baseDate = curExp > today ? curExp : today;
+        tx.update(memRef, {
+          expiryDate: addDaysIsoServer(baseDate, durationDays),
+          dueAmount: 0,
+          status: 'active',
+          updatedAt: new Date().toISOString()
+        });
       }
       return 'reconciled';
     });
@@ -695,8 +703,8 @@ app.get('/api/automation/digest', async (req, res) => {
         adminDb.collection('expenses').where('ownerId', '==', uid).get()
       ]);
 
-    const today = new Date().toISOString().slice(0, 10);
-    const todayMs = new Date(today).getTime();
+    const today = todayIsoIST();
+    const todayMs = new Date(`${today}T00:00:00.000Z`).getTime();
 
     let activeMembers = 0;
     let expiringSoon = 0;
@@ -793,13 +801,16 @@ async function buildMemberPortalSnapshot(memberDoc) {
     adminDb.collection('classes').where('ownerId', '==', ownerId).limit(20).get()
   ]);
   const gym = gymSnap.exists ? gymSnap.data() || {} : {};
-  const memberNameLower = String(m.name || '').trim().toLowerCase();
-  const workoutDoc = woSnap.docs
-    .map((d) => d.data())
-    .find((w) => String(w.assignedTo || '').toLowerCase().includes(memberNameLower)) || woSnap.docs[0]?.data();
-  const dietDoc = dietSnap.docs
-    .map((d) => d.data())
-    .find((d) => String(d.assignedTo || '').toLowerCase().includes(memberNameLower)) || dietSnap.docs[0]?.data();
+  const workoutDoc = pickAssignedPlan(
+    woSnap.docs.map((d) => d.data()),
+    m.name,
+    m.code
+  );
+  const dietDoc = pickAssignedPlan(
+    dietSnap.docs.map((d) => d.data()),
+    m.name,
+    m.code
+  );
   const recentAttendance = attSnap.docs
     .map((d) => d.data())
     .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))
@@ -834,7 +845,7 @@ async function buildMemberPortalSnapshot(memberDoc) {
       status: c.status || 'open'
     }));
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIsoIST();
   const status = m.status === 'frozen' ? 'frozen' : m.expiryDate && m.expiryDate < today ? 'overdue' : m.status || 'active';
 
   return {
