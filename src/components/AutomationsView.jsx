@@ -31,6 +31,8 @@ export default function AutomationsView({
   leads = [],
   automations,
   automationLogs,
+  whatsappAutoSend = false,
+  onSendViaApi,
   onRunAutomations,
   onToggleRule,
   onSaveRule,
@@ -40,6 +42,7 @@ export default function AutomationsView({
   onToast
 }) {
   const [subTab, setSubTab] = useState('rules');
+  const [sendingId, setSendingId] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState(null);
   const [form, setForm] = useState({
@@ -376,6 +379,23 @@ export default function AutomationsView({
                       </td>
                       <td data-label="Actions">
                         <div className="row-actions">
+                          {log.phone && whatsappAutoSend && log.status === 'queued' && onSendViaApi ? (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={sendingId === log.id}
+                              onClick={async () => {
+                                setSendingId(log.id);
+                                try {
+                                  await onSendViaApi(log);
+                                } finally {
+                                  setSendingId('');
+                                }
+                              }}
+                            >
+                              <Zap size={13} aria-hidden="true" /> {sendingId === log.id ? 'Sending...' : 'API Send'}
+                            </button>
+                          ) : null}
                           {log.phone ? (
                             <a
                               className="btn btn-whatsapp btn-sm"

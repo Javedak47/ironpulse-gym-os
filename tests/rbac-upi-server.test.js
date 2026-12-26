@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { buildUpiAppLinks, isValidUpiId } from '../src/lib/automation.js';
+import {
+  ROLES,
+  canAccessPage,
+  canDelete,
+  canManageBilling,
+  canManageBroadcast,
+  canManageSettings,
+  canViewFinance,
+  generateSalt,
+  hashPin,
+  normalizeRole,
+  verifyPin
+} from '../src/lib/rbac.js';
+import {
+  addDaysIsoServer,
+  buildAssetLinksJson,
+  normalizeWaRecipient,
+  safeEqual,
+  verifyMetaSignature,
+  verifyRazorpaySignature
+} from '../server-utils.js';
+
+test('isValidUpiId accepts real VPA handles and rejects malformed values', () => {
+  assert.equal(isValidUpiId('ironpulse@okaxis'), true);
+  assert.equal(isValidUpiId('gym.fit-01@ybl'), true);
+  assert.equal(isValidUpiId(''), false);
+  assert.equal(isValidUpiId('not-a-upi'), false);
+  assert.equal(isValidUpiId('bad@'), false);
+  assert.equal(isValidUpiId('a@b'), false);
+});
+
+test('buildUpiAppLinks generates valid intent links for all major Indian UPI apps', () => {
+  assert.deepEqual(buildUpiAppLinks({ upiId: '' }), []);
+  const links = buildUpiAppLinks({
+    upiId: 'ironpulse@upi',
+    payeeName: 'IronPulse Gym',
+    amount: 1500,
+    note: 'Invoice IP-2026-101',
+    tr: 'IP-2026-101'
+  });
+  const byId = Object.fromEntries(links.map((l) => [l.id, l.href]));
+  assert.ok(byId.upi.startsWith('upi://pay?'));
+  assert.ok(byId.gpay.startsWith('tez://upi/pay?'));
+  assert.ok(byId.phonepe.startsWith('phonepe://pay?'));
+  assert.ok(byId.paytm.startsWith('paytmmp://pay?'));
+  assert.ok(byId.bhim.startsWith('bhim://pay?'));
+  for (const href of Object.values(byId)) {
+    assert.ok(href.includes('pa=ironpulse%40upi'));
+    assert.ok(href.includes('am=1500.00'));
+    assert.ok(href.includes('cu=INR'));
+  }
+});
+
+test('RBAC permissions enforce strict separation across Owner, Receptionist, and Trainer', () => {
+  assert.equal(normalizeRole('unknown'), ROLES.OWNER);
+
+  assert.equal(canAccessPage(ROLES.OWNER, 'settings'), true);
+  assert.equal(canDelete(ROLES.OWNER), true);
+  assert.equal(canViewFinance(ROLES.OWNER), true);
+  assert.equal(canManageSettings(ROLES.OWNER), true);
+
+  assert.equal(canAccessPage(ROLES.RECEPTION, 'members'), true);
+  assert.equal(canAccessPage(ROLES.RECEPTION, 'billing'), true);
+  assert.equal(canAccessPage(ROLES.RECEPTION, 'reports'), false);
+  assert.equal(canAccessPage(ROLES.RECEPTION, 'settings'), false);
+  assert.equal(canDelete(ROLES.RECEPTION), false);
+  assert.equal(canViewFinance(ROLES.RECEPTION), false);
+  assert.equal(canManageBilling(ROLES.RECEPTION), true);
+  assert.equal(canManageBroadcast(ROLES.RECEPTION), true);
+
+  assert.equal(canAccessPage(ROLES.TRAINER, 'attendance'), true);
+  assert.equal(canAccessPage(ROLES.TRAINER, 'fitness'), true);
+  assert.equal(canAccessPage(ROLES.TRAINER, 'billing'), false);
+  assert.equal(canAccessPage(ROLES.TRAINER, 'members'), false);
+  assert.equal(canAccessPage(ROLES.TRAINER, 'settings'), false);
+  assert.equal(canDelete(ROLES.TRAINER), false);
+  assert.equal(canManageBilling(ROLES.TRAINER), false);
+  assert.equal(canManageBroadcast(ROLES.TRAINER), false);
+});
+
+test('RBAC PIN hashing uses salted SHA-256 and rejects wrong PINs', async () => {
+  const salt1 = generateSalt();
+  const salt2 = generateSalt();
+  assert.notEqual(salt1, salt2);
+  const hash = await hashPin('2580', salt1);
+  assert.equal(hash.length, 64);
+  assert.notEqual(hash, '2580');
+  assert.equal(await verifyPin('2580', salt1, hash), true);
+  assert.equal(await verifyPin('9999', salt1, hash), false);
+  assert.equal(await verifyPin('2580', salt2, hash), false);
+  assert.equal(await verifyPin('2580', salt1, ''), false);
+});
+
+test('server-utils HMAC verification protects WhatsApp and Razorpay webhooks', () => {
+  const raw = Buffer.from(JSON.stringify({ event: 'payment.captured', amount: 150000 }), 'utf8');
+  const secret = 'test-secret-key';
+
+  assert.equal(safeEqual('abc', 'abc'), true);
+  assert.equal(safeEqual('abc', 'abd'), false);
+  assert.equal(safeEqual('', ''), false);
+
+  const metaSig = `sha256=${crypto.createHmac('sha256', secret).update(raw).digest('hex')}`;
+  assert.equal(verifyMetaSignature(raw, metaSig, secret), true);
+  assert.equal(verifyMetaSignature(raw, 'sha256=deadbeef', secret), false);
+  assert.equal(verifyMetaSignature(raw, metaSig, 'wrong-secret'), false);
+  assert.equal(verifyMetaSignature(raw, '', secret), false);
+
+  const rzpSig = crypto.createHmac('sha256', secret).update(raw).digest('hex');
+  assert.equal(verifyRazorpaySignature(raw, rzpSig, secret), true);
+  assert.equal(verifyRazorpaySignature(raw, 'deadbeef', secret), false);
+  assert.equal(verifyRazorpaySignature(raw, rzpSig, 'wrong-secret'), false);
+});
+
+test('buildAssetLinksJson, normalizeWaRecipient, and addDaysIsoServer handle edge cases', () => {
+  assert.deepEqual(buildAssetLinksJson('', ''), []);
+  const links = buildAssetLinksJson('com.ironpulse.gymos', 'aa:bb, cc:dd');
+  assert.equal(links.length, 1);
+  assert.equal(links[0].target.package_name, 'com.ironpulse.gymos');
+  assert.deepEqual(links[0].target.sha256_cert_fingerprints, ['AA:BB', 'CC:DD']);
+
+  assert.equal(normalizeWaRecipient('9876543210'), '919876543210');
+  assert.equal(normalizeWaRecipient('09876543210'), '919876543210');
+  assert.equal(normalizeWaRecipient('+91 98765-43210'), '919876543210');
+  assert.equal(normalizeWaRecipient('1234'), '');
+
+  assert.equal(addDaysIsoServer('2026-12-26', 30), '2027-01-25');
+});

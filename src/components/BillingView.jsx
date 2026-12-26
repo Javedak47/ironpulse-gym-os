@@ -3,6 +3,7 @@ import {
   Copy,
   Download,
   IndianRupee,
+  Link2,
   MessageCircle,
   Plus,
   Printer,
@@ -10,6 +11,7 @@ import {
   Trash2
 } from 'lucide-react';
 import {
+  buildUpiAppLinks,
   buildUpiUri,
   buildWhatsAppUrl,
   exportToCsv,
@@ -19,6 +21,7 @@ import {
   nextInvoiceNo,
   todayISO
 } from '../lib/automation.js';
+import { getAuthHeaderToken } from '../firebase.js';
 import Modal from './Modal.jsx';
 import QrCodeImg from './QrCode.jsx';
 
@@ -28,17 +31,75 @@ export default function BillingView({
   plans,
   payments,
   expenses,
+  canDelete = true,
+  canViewFinance = true,
+  razorpayConfigured = false,
   onSavePayment,
   onSavePlan,
   onDeletePlan,
   onSaveExpense,
-  onDeleteExpense
+  onDeleteExpense,
+  onToast
 }) {
   const [subTab, setSubTab] = useState('payments');
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [expModalOpen, setExpModalOpen] = useState(false);
   const [invoicePay, setInvoicePay] = useState(null);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [paymentLinkUrl, setPaymentLinkUrl] = useState('');
+
+  const triggerPrint = (mode = 'a4') => {
+    document.body.dataset.printMode = mode;
+    const cleanup = () => {
+      delete document.body.dataset.printMode;
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    setTimeout(cleanup, 2500);
+  };
+
+  const handleCreateRazorpayLink = async (inv) => {
+    if (!inv) return;
+    setCreatingLink(true);
+    setPaymentLinkUrl('');
+    try {
+      const token = await getAuthHeaderToken();
+      const resp = await fetch('/api/payments/razorpay/create-link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          amount: inv.totalAmount,
+          invoiceNo: inv.invoiceNo,
+          memberName: inv.memberName,
+          memberPhone: inv.memberPhone,
+          paymentId: inv.id || '',
+          memberId: inv.memberId || '',
+          upiId: gym?.upiId || '',
+          payeeName: gym?.upiPayeeName || gym?.name || 'IronPulse'
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.shortUrl) {
+        setPaymentLinkUrl(data.shortUrl);
+        navigator.clipboard?.writeText(data.shortUrl);
+        onToast?.('Razorpay payment link ban gaya & copy ho gaya!', 'ok');
+      } else if (data.upiUri) {
+        navigator.clipboard?.writeText(data.upiUri);
+        onToast?.('Razorpay keys unset — All-UPI payment link copy kar diya!', 'ok');
+      } else {
+        onToast?.(data.error || 'Payment link create nahi hua (Google Sign-In check karein).', 'err');
+      }
+    } catch {
+      onToast?.('Payment link server se connect nahi hua.', 'err');
+    } finally {
+      setCreatingLink(false);
+    }
+  };
 
   const [payForm, setPayForm] = useState({
     memberId: '',
@@ -165,28 +226,30 @@ export default function BillingView({
 
   return (
     <>
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-top"><span>Total Collection</span><IndianRupee size={17} color="var(--ok)" aria-hidden="true" /></div>
-          <div className="kpi-value">{formatINR(totals.revenue)}</div>
-          <div className="kpi-meta">{payments.length} GST invoices issued</div>
+      {canViewFinance ? (
+        <div className="kpi-grid">
+          <div className="kpi-card">
+            <div className="kpi-top"><span>Total Collection</span><IndianRupee size={17} color="var(--ok)" aria-hidden="true" /></div>
+            <div className="kpi-value">{formatINR(totals.revenue)}</div>
+            <div className="kpi-meta">{payments.length} GST invoices issued</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-top"><span>GST Collected</span><Receipt size={17} color="var(--info)" aria-hidden="true" /></div>
+            <div className="kpi-value">{formatINR(totals.gstCollected)}</div>
+            <div className="kpi-meta">GSTIN: {gym?.gstin || 'Not set'}</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-top"><span>Total Kharch (Expenses)</span><IndianRupee size={17} color="var(--warn)" aria-hidden="true" /></div>
+            <div className="kpi-value">{formatINR(totals.expenseSum)}</div>
+            <div className="kpi-meta">{expenses.length} recorded bills</div>
+          </div>
+          <div className="kpi-card">
+            <div className="kpi-top"><span>Net Profit</span><IndianRupee size={17} color={totals.profit >= 0 ? 'var(--ok)' : 'var(--danger)'} aria-hidden="true" /></div>
+            <div className={`kpi-value ${totals.profit >= 0 ? 'text-ok' : 'text-danger'}`}>{formatINR(totals.profit)}</div>
+            <div className="kpi-meta">Margin: {totals.revenue > 0 ? Math.round((totals.profit / totals.revenue) * 100) : 0}%</div>
+          </div>
         </div>
-        <div className="kpi-card">
-          <div className="kpi-top"><span>GST Collected</span><Receipt size={17} color="var(--info)" aria-hidden="true" /></div>
-          <div className="kpi-value">{formatINR(totals.gstCollected)}</div>
-          <div className="kpi-meta">GSTIN: {gym?.gstin || 'Not set'}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-top"><span>Total Kharch (Expenses)</span><IndianRupee size={17} color="var(--warn)" aria-hidden="true" /></div>
-          <div className="kpi-value">{formatINR(totals.expenseSum)}</div>
-          <div className="kpi-meta">{expenses.length} recorded bills</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-top"><span>Net Profit</span><IndianRupee size={17} color={totals.profit >= 0 ? 'var(--ok)' : 'var(--danger)'} aria-hidden="true" /></div>
-          <div className={`kpi-value ${totals.profit >= 0 ? 'text-ok' : 'text-danger'}`}>{formatINR(totals.profit)}</div>
-          <div className="kpi-meta">Margin: {totals.revenue > 0 ? Math.round((totals.profit / totals.revenue) * 100) : 0}%</div>
-        </div>
-      </div>
+      ) : null}
 
       <div className="panel" style={{ paddingBlock: 12 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
@@ -197,25 +260,31 @@ export default function BillingView({
             <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'plans'} onClick={() => setSubTab('plans')}>
               Membership Plans ({plans.length})
             </button>
-            <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'expenses'} onClick={() => setSubTab('expenses')}>
-              Expenses / Kharch ({expenses.length})
-            </button>
+            {canViewFinance ? (
+              <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'expenses'} onClick={() => setSubTab('expenses')}>
+                Expenses / Kharch ({expenses.length})
+              </button>
+            ) : null}
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             {subTab === 'payments' ? (
               <>
-                <button type="button" className="btn btn-sm" onClick={() => exportToCsv('ironpulse-invoices.csv', payments)}>
-                  <Download size={14} aria-hidden="true" /> CSV
-                </button>
+                {canViewFinance ? (
+                  <button type="button" className="btn btn-sm" onClick={() => exportToCsv('ironpulse-invoices.csv', payments)}>
+                    <Download size={14} aria-hidden="true" /> CSV
+                  </button>
+                ) : null}
                 <button type="button" className="btn btn-primary btn-sm" onClick={openPayModal}>
                   <Plus size={15} aria-hidden="true" /> Fee Receive + Invoice
                 </button>
               </>
             ) : subTab === 'plans' ? (
-              <button type="button" className="btn btn-primary btn-sm" onClick={() => setPlanModalOpen(true)}>
-                <Plus size={15} aria-hidden="true" /> Naya Plan
-              </button>
+              canDelete ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => setPlanModalOpen(true)}>
+                  <Plus size={15} aria-hidden="true" /> Naya Plan
+                </button>
+              ) : null
             ) : (
               <>
                 <button type="button" className="btn btn-sm" onClick={() => exportToCsv('ironpulse-expenses.csv', expenses)}>
@@ -291,9 +360,11 @@ export default function BillingView({
                   <span className="badge badge-info" style={{ marginBlockEnd: 6 }}>{p.category}</span>
                   <h3 style={{ margin: 0, fontSize: '1.08rem' }}>{p.name}</h3>
                 </div>
-                <button type="button" className="icon-btn" onClick={() => onDeletePlan(p)} aria-label={`${p.name} delete`} style={{ color: 'var(--danger)' }}>
-                  <Trash2 size={14} aria-hidden="true" />
-                </button>
+                {canDelete ? (
+                  <button type="button" className="icon-btn" onClick={() => onDeletePlan(p)} aria-label={`${p.name} delete`} style={{ color: 'var(--danger)' }}>
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
               <div style={{ fontFamily: 'var(--font-display)', fontSize: '2rem', fontWeight: 800 }} className="tabular">
                 {formatINR(p.price)}
@@ -308,7 +379,7 @@ export default function BillingView({
         </div>
       ) : null}
 
-      {subTab === 'expenses' ? (
+      {subTab === 'expenses' && canViewFinance ? (
         <div tabIndex={0} role="region" aria-label="Gym expenses" className="table-wrapper">
           <table className="data-table">
             <thead>
@@ -432,28 +503,48 @@ export default function BillingView({
       {/* Printable GST Invoice Modal */}
       <Modal
         open={Boolean(invoicePay)}
-        onClose={() => setInvoicePay(null)}
+        onClose={() => {
+          setInvoicePay(null);
+          setPaymentLinkUrl('');
+        }}
         title="GST Tax Invoice / Receipt"
         wide
         footer={
-          <>
-            <button type="button" className="btn" onClick={() => setInvoicePay(null)}>Close</button>
-            <button type="button" className="btn btn-primary" onClick={() => window.print()}>
-              <Printer size={15} aria-hidden="true" /> Print / Save PDF
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end' }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setInvoicePay(null);
+                setPaymentLinkUrl('');
+              }}
+            >
+              Close
             </button>
-          </>
+            <button type="button" className="btn btn-sm" onClick={() => triggerPrint('thermal58')}>
+              <Printer size={14} aria-hidden="true" /> 58mm Thermal
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => triggerPrint('thermal80')}>
+              <Printer size={14} aria-hidden="true" /> 80mm Thermal
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => triggerPrint('a4')}>
+              <Printer size={15} aria-hidden="true" /> A4 GST Bill
+            </button>
+          </div>
         }
       >
         {invoicePay ? (() => {
-          const upiUri = gym?.upiId
-            ? buildUpiUri({
+          const upiPayload = gym?.upiId
+            ? {
                 upiId: gym.upiId,
                 payeeName: gym.upiPayeeName || gym.name,
                 amount: invoicePay.totalAmount,
                 note: `Invoice ${invoicePay.invoiceNo}`,
                 tr: invoicePay.invoiceNo
-              })
-            : '';
+              }
+            : null;
+          const upiUri = upiPayload ? buildUpiUri(upiPayload) : '';
+          const upiApps = upiPayload ? buildUpiAppLinks(upiPayload) : [];
           return (
             <div className="invoice-sheet">
               <div className="invoice-header">
@@ -517,27 +608,62 @@ export default function BillingView({
                     <QrCodeImg value={upiUri} size={112} alt="UPI Payment QR Code" />
                   </div>
                   <div style={{ flex: 1, minInlineSize: 180 }}>
-                    <strong style={{ display: 'block', fontSize: '0.94rem' }}>Scan &amp; Pay via UPI (GPay / PhonePe / Paytm)</strong>
+                    <strong style={{ display: 'block', fontSize: '0.94rem' }}>Scan &amp; Pay — All UPI Apps Accepted</strong>
                     <div className="field-hint" style={{ marginBlockStart: 2 }}>
                       UPI ID: <strong>{gym.upiId}</strong> • Amount: <strong className="tabular">{formatINR(invoicePay.totalAmount)}</strong>
                     </div>
-                    <div className="no-print" style={{ display: 'flex', gap: 8, marginBlockStart: 8, flexWrap: 'wrap' }}>
+
+                    <div className="upi-apps-row no-print" aria-label="Pay using UPI app">
+                      {upiApps.map((app) => (
+                        <a key={app.id} href={app.href} className="upi-app-btn" title={`Pay with ${app.brand}`}>
+                          {app.label}
+                        </a>
+                      ))}
+                    </div>
+
+                    <div className="no-print" style={{ display: 'flex', gap: 8, marginBlockStart: 10, flexWrap: 'wrap' }}>
                       <button
                         type="button"
                         className="btn btn-sm"
-                        onClick={() => navigator.clipboard?.writeText(upiUri)}
+                        onClick={() => {
+                          navigator.clipboard?.writeText(gym.upiId);
+                          onToast?.('UPI ID copy ho gaya!', 'ok');
+                        }}
+                      >
+                        <Copy size={13} aria-hidden="true" /> Copy UPI ID
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(upiUri);
+                          onToast?.('All-UPI pay link copy ho gaya!', 'ok');
+                        }}
                       >
                         <Copy size={13} aria-hidden="true" /> Copy UPI Link
                       </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={creatingLink}
+                        onClick={() => handleCreateRazorpayLink(invoicePay)}
+                      >
+                        <Link2 size={13} aria-hidden="true" /> {creatingLink ? 'Creating...' : razorpayConfigured ? 'Razorpay Link' : 'Pay Link / UPI'}
+                      </button>
                       <a
                         className="btn btn-whatsapp btn-sm"
-                        href={buildWhatsAppUrl(invoicePay.memberPhone, `Namaste ${invoicePay.memberName} ji! ${gym?.name || 'IronPulse'} Invoice ${invoicePay.invoiceNo}: ${formatINR(invoicePay.totalAmount)}. UPI Pay Link: ${upiUri}`)}
+                        href={buildWhatsAppUrl(invoicePay.memberPhone, `Namaste ${invoicePay.memberName} ji! ${gym?.name || 'IronPulse'} Invoice ${invoicePay.invoiceNo}: ${formatINR(invoicePay.totalAmount)}. ${paymentLinkUrl ? `Pay Online: ${paymentLinkUrl}` : `UPI Pay (GPay/PhonePe/Paytm/BHIM): ${upiUri}`}`)}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
                         <MessageCircle size={13} aria-hidden="true" /> WhatsApp Invoice
                       </a>
                     </div>
+                    {paymentLinkUrl ? (
+                      <div className="field-hint no-print" style={{ marginBlockStart: 6 }}>
+                        Payment Link: <a href={paymentLinkUrl} target="_blank" rel="noopener noreferrer">{paymentLinkUrl}</a>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ) : null}

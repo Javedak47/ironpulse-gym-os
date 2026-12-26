@@ -21,6 +21,7 @@ import {
   Dumbbell,
   ExternalLink,
   LayoutDashboard,
+  Lock,
   LogIn,
   Menu,
   Moon,
@@ -59,6 +60,18 @@ import {
   findDuplicateMatch,
   phoneKey10
 } from './lib/aiAgent.js';
+import {
+  canAccessPage,
+  canDelete as rbacCanDelete,
+  canViewFinance as rbacCanViewFinance,
+  generateSalt,
+  getRoleMeta,
+  hashPin,
+  loadRbacState,
+  normalizeRole,
+  saveRbacState,
+  verifyPin
+} from './lib/rbac.js';
 import { buildSeedData } from './lib/seedData.js';
 import DashboardView from './components/DashboardView.jsx';
 import MembersView from './components/MembersView.jsx';
@@ -72,6 +85,7 @@ import ReportsView from './components/ReportsView.jsx';
 import MemberPortalView from './components/MemberPortalView.jsx';
 import PublicAgentView from './components/PublicAgentView.jsx';
 import SettingsView from './components/SettingsView.jsx';
+import Modal from './components/Modal.jsx';
 
 const NAV_GROUPS = [
   {
@@ -175,6 +189,10 @@ export default function App() {
   const [serverDigest, setServerDigest] = useState(null);
   const [seeding, setSeeding] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [rbacState, setRbacState] = useState(() => loadRbacState());
+  const [serverCapabilities, setServerCapabilities] = useState({});
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [unlockInput, setUnlockInput] = useState('');
 
   // Color scheme state mapped directly to <meta name="color-scheme">
   const [colorScheme, setColorScheme] = useState(() => {
@@ -336,6 +354,79 @@ export default function App() {
     }
   }, [installPrompt, toast]);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data) setServerCapabilities(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const activeRole = normalizeRole(rbacState.role);
+  const roleMeta = getRoleMeta(activeRole);
+
+  useEffect(() => {
+    if (!canAccessPage(activeRole, page)) {
+      setPage('dashboard');
+    }
+  }, [activeRole, page]);
+
+  const handleSetOwnerPin = useCallback(
+    async (rawPin) => {
+      const clean = String(rawPin || '').trim();
+      if (!/^\d{4,8}$/.test(clean)) {
+        toast('PIN 4 se 8 digits ka hona chahiye.', 'err');
+        return false;
+      }
+      const salt = generateSalt();
+      const digest = await hashPin(clean, salt);
+      const next = { ...rbacState, pinSalt: salt, pinHash: digest };
+      setRbacState(next);
+      saveRbacState(next);
+      toast('Owner security PIN save ho gaya!', 'ok');
+      return true;
+    },
+    [rbacState, toast]
+  );
+
+  const handleSwitchRole = useCallback(
+    async (targetRole, staffName = '', pinAttempt = '') => {
+      const nextRole = normalizeRole(targetRole);
+      if (nextRole === 'owner' && rbacState.role !== 'owner' && rbacState.pinHash) {
+        const ok = await verifyPin(pinAttempt, rbacState.pinSalt, rbacState.pinHash);
+        if (!ok) {
+          toast('Galat Owner PIN! Unlock nahi hua.', 'err');
+          return false;
+        }
+      }
+      if (nextRole !== 'owner' && !rbacState.pinHash) {
+        toast('Pehle Owner PIN set karein, phir staff mode lock karein.', 'err');
+        return false;
+      }
+      const next = {
+        ...rbacState,
+        role: nextRole,
+        staffName: nextRole === 'owner' ? '' : String(staffName || rbacState.staffName || '').slice(0, 60)
+      };
+      setRbacState(next);
+      saveRbacState(next);
+      if (!canAccessPage(nextRole, page)) setPage('dashboard');
+      toast(
+        nextRole === 'owner'
+          ? 'Owner mode unlock ho gaya!'
+          : `${getRoleMeta(nextRole).label} desk mode active!`,
+        'ok'
+      );
+      return true;
+    },
+    [rbacState, page, toast]
+  );
+
   const activeGym = user ? cloudGym || previewSeed.gym : previewSeed.gym;
   const activeData = user ? cloudCollections : previewSeed;
   const hasCloudData =
@@ -449,6 +540,10 @@ export default function App() {
 
   const removeDoc = useCallback(
     async (colName, item, label) => {
+      if (!rbacCanDelete(activeRole)) {
+        toast('Is role mein delete permission band hai (Owner PIN se unlock karein).', 'err');
+        return false;
+      }
       const u = await requireAuth();
       if (!u) return false;
       if (!window.confirm(`Kya aap "${label}" delete karna chahte hain?`)) return false;
@@ -462,7 +557,42 @@ export default function App() {
         return false;
       }
     },
-    [requireAuth, toast]
+    [activeRole, requireAuth, toast]
+  );
+
+  const handleSendWhatsAppViaApi = useCallback(
+    async (log) => {
+      const token = await getAuthHeaderToken();
+      if (!token) {
+        toast('WhatsApp API send ke liye pehle Google se Sign In karein.', 'err');
+        return false;
+      }
+      try {
+        const resp = await fetch('/api/whatsapp/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify({
+            phone: log.phone,
+            message: log.message,
+            logId: log.id
+          })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data.sent) {
+          toast(`WhatsApp API message ${log.targetName} ko bhej diya!`, 'ok');
+          return true;
+        }
+        toast(data.error || 'API send fail — 1-click Send link use karein.', 'err');
+        return false;
+      } catch {
+        toast('WhatsApp API server se connect nahi hua.', 'err');
+        return false;
+      }
+    },
+    [toast]
   );
 
   // Domain handlers
@@ -917,11 +1047,14 @@ export default function App() {
       </div>
 
       <nav className="nav-scroll" aria-label={isDrawer ? 'Mobile navigation' : 'Primary'}>
-        {NAV_GROUPS.map((group) => (
+        {NAV_GROUPS.map((group) => {
+          const allowedItems = group.items.filter((item) => canAccessPage(activeRole, item.id));
+          if (!allowedItems.length) return null;
+          return (
           <div key={group.label}>
             <p className="nav-group-title">{group.label}</p>
             <ul className="nav-list">
-              {group.items.map((item) => {
+              {allowedItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <li key={item.id}>
@@ -945,7 +1078,8 @@ export default function App() {
               })}
             </ul>
           </div>
-        ))}
+          );
+        })}
       </nav>
 
       <div className="sidebar-footer">
@@ -956,9 +1090,11 @@ export default function App() {
             </div>
             <div style={{ minInlineSize: 0 }}>
               <div style={{ color: '#fff', fontWeight: 700, fontSize: '0.82rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {user.displayName || 'Gym Owner'}
+                {rbacState.staffName || user.displayName || 'Gym Owner'}
               </div>
-              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Cloud Sync Active</div>
+              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeRole === 'owner' ? 'Cloud Sync Active' : `${roleMeta.shortLabel} Desk Mode`}
+              </div>
             </div>
           </div>
         ) : (
@@ -995,6 +1131,20 @@ export default function App() {
             <p className="topbar-sub">{activeNav.sub}</p>
           </div>
           <div className="topbar-actions">
+            {activeRole !== 'owner' ? (
+              <button
+                type="button"
+                className="role-pill locked"
+                onClick={() => {
+                  setUnlockInput('');
+                  setUnlockModalOpen(true);
+                }}
+                title="Owner PIN se unlock karein"
+              >
+                <Lock size={13} aria-hidden="true" />
+                <span>{roleMeta.shortLabel}</span>
+              </button>
+            ) : null}
             {installPrompt && !isAppInstalled ? (
               <button type="button" className="btn btn-sm" onClick={handleInstallApp} title="Install App">
                 <Download size={14} aria-hidden="true" />
@@ -1164,11 +1314,15 @@ export default function App() {
               plans={activeData.plans}
               payments={activeData.payments}
               expenses={activeData.expenses}
+              canDelete={rbacCanDelete(activeRole)}
+              canViewFinance={rbacCanViewFinance(activeRole)}
+              razorpayConfigured={Boolean(serverCapabilities.razorpayConfigured)}
               onSavePayment={handleSavePayment}
               onSavePlan={(p) => saveDoc('plans', p, null, 'Naya membership plan add ho gaya!')}
               onDeletePlan={(p) => removeDoc('plans', p, p.name)}
               onSaveExpense={(e) => saveDoc('expenses', e, null, 'Kharch save ho gaya!')}
               onDeleteExpense={(e) => removeDoc('expenses', e, e.title)}
+              onToast={toast}
             />
           ) : null}
 
@@ -1215,6 +1369,8 @@ export default function App() {
               leads={activeData.leads}
               automations={activeData.automations}
               automationLogs={activeData.automationLogs}
+              whatsappAutoSend={Boolean(serverCapabilities.whatsappAutoSend)}
+              onSendViaApi={handleSendWhatsAppViaApi}
               onRunAutomations={handleRunAutomations}
               onToggleRule={(rule) =>
                 saveDoc('automations', { enabled: !rule.enabled }, rule.id, `${rule.name} ${rule.enabled ? 'band' : 'ON'} ho gaya!`)
@@ -1286,6 +1442,10 @@ export default function App() {
               canInstallApp={Boolean(installPrompt)}
               isAppInstalled={isAppInstalled}
               onInstallApp={handleInstallApp}
+              rbacState={rbacState}
+              serverCapabilities={serverCapabilities}
+              onSetOwnerPin={handleSetOwnerPin}
+              onSwitchRole={handleSwitchRole}
               onSaveGym={async (payload) => {
                 const u = await requireAuth();
                 if (!u) return;
@@ -1314,8 +1474,12 @@ export default function App() {
           { id: 'members', label: 'Members', icon: Users },
           { id: 'attendance', label: 'QR Scan', icon: QrCode },
           { id: 'ai_agent', label: 'AI Agent', icon: Sparkles, badge: dupIssuesCount },
-          { id: 'billing', label: 'Billing', icon: ReceiptIndianRupee }
-        ].map((item) => {
+          { id: 'billing', label: 'Billing', icon: ReceiptIndianRupee },
+          { id: 'fitness', label: 'Fitness', icon: Dumbbell }
+        ]
+          .filter((item) => canAccessPage(activeRole, item.id))
+          .slice(0, 5)
+          .map((item) => {
           const Icon = item.icon;
           return (
             <button
@@ -1332,6 +1496,44 @@ export default function App() {
           );
         })}
       </nav>
+
+      <Modal
+        open={unlockModalOpen}
+        onClose={() => setUnlockModalOpen(false)}
+        title="Owner Mode Unlock Karein"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const ok = await handleSwitchRole('owner', '', unlockInput);
+            if (ok) {
+              setUnlockInput('');
+              setUnlockModalOpen(false);
+            }
+          }}
+        >
+          <p className="field-hint" style={{ marginBlockStart: 0 }}>
+            Abhi <strong>{roleMeta.label}</strong> desk mode active hai. Full access (Revenue, Delete, Settings) ke liye Owner PIN enter karein.
+          </p>
+          <div className="field" style={{ marginBlockStart: 10 }}>
+            <label htmlFor="unlock-owner-pin">Owner PIN</label>
+            <input
+              id="unlock-owner-pin"
+              type="password"
+              inputMode="numeric"
+              required
+              autoFocus
+              maxLength={8}
+              value={unlockInput}
+              onChange={(e) => setUnlockInput(e.target.value.replace(/\D/g, '').slice(0, 8))}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBlockStart: 16 }}>
+            <button type="button" className="btn" onClick={() => setUnlockModalOpen(false)}>Cancel</button>
+            <button type="submit" className="btn btn-primary">Unlock Owner</button>
+          </div>
+        </form>
+      </Modal>
 
       <div className="toast-region" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (

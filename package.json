@@ -8,16 +8,20 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server.js",
-    "test": "node --test tests/business-logic.test.js tests/ai-agent.test.js",
-    "lint:rules": "eslint firestore.rules"
+    "test": "node --test tests/business-logic.test.js tests/ai-agent.test.js tests/rbac-upi-server.test.js",
+    "lint": "eslint src server.js server-utils.js tests public/sw.js"
   },
   "dependencies": {
     "express": "^5.1.0",
     "firebase-admin": "^13.4.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@vitejs/plugin-react": "^4.5.0",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "firebase": "^11.10.0",
+    "globals": "^17.15.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.511.0",
     "qrcode": "^1.5.4",

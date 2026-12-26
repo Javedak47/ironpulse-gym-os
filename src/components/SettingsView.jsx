@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Database, Download, LogIn, LogOut, Moon, Save, Smartphone, Sun, Monitor } from 'lucide-react';
+import { Database, Download, Lock, LogIn, LogOut, Monitor, Moon, Plug, Save, ShieldCheck, Smartphone, Sun, Unlock } from 'lucide-react';
+import { ROLE_META } from '../lib/rbac.js';
 
 export default function SettingsView({
   gym,
@@ -10,12 +11,19 @@ export default function SettingsView({
   canInstallApp = false,
   isAppInstalled = false,
   onInstallApp,
+  rbacState = { role: 'owner', pinHash: '', staffName: '' },
+  serverCapabilities = {},
+  onSetOwnerPin,
+  onSwitchRole,
   onSaveGym,
   onLoadDemoData,
   onSignIn,
   onSignOut
 }) {
   const [form, setForm] = useState(gym || {});
+  const [pinInput, setPinInput] = useState('');
+  const [unlockPin, setUnlockPin] = useState('');
+  const [staffNameInput, setStaffNameInput] = useState(rbacState?.staffName || '');
 
   useEffect(() => {
     setForm(gym || {});
@@ -153,6 +161,119 @@ export default function SettingsView({
               Android Chrome: <strong>⋮ Menu → Add to Home screen / Install app</strong> dabakar APK-jaisa standalone app install karein.
             </p>
           )}
+        </div>
+
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 6, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <ShieldCheck size={17} color="var(--brand)" aria-hidden="true" />
+            Staff Role Lock (Desk RBAC)
+          </h2>
+          <p className="field-hint" style={{ marginBlockEnd: 10 }}>
+            Is phone/tablet ko Receptionist ya Trainer mode mein lock karein — PIN set karke Revenue, Settings aur Delete safe rakhein.
+          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div className="field">
+              <label htmlFor="rbac-pin">{rbacState.pinHash ? 'Owner PIN Update (4–8 digits)' : 'Owner PIN Set Karein (4–8 digits)'}</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  id="rbac-pin"
+                  type="password"
+                  inputMode="numeric"
+                  minLength={4}
+                  maxLength={8}
+                  placeholder="e.g. 2580"
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={pinInput.length < 4}
+                  onClick={async () => {
+                    const ok = await onSetOwnerPin?.(pinInput);
+                    if (ok) setPinInput('');
+                  }}
+                >
+                  <Lock size={14} aria-hidden="true" /> Save PIN
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="rbac-staff">Staff Name (Optional)</label>
+              <input
+                id="rbac-staff"
+                type="text"
+                maxLength={60}
+                placeholder="e.g. Neha (Front Desk)"
+                value={staffNameInput}
+                onChange={(e) => setStaffNameInput(e.target.value)}
+              />
+            </div>
+            <div className="chip-row" role="group" aria-label="Switch desk role">
+              {Object.values(ROLE_META).map((rm) => (
+                <button
+                  key={rm.id}
+                  type="button"
+                  className="chip"
+                  aria-pressed={rbacState.role === rm.id}
+                  onClick={() => onSwitchRole?.(rm.id, staffNameInput, unlockPin)}
+                >
+                  {rm.shortLabel}
+                </button>
+              ))}
+            </div>
+            {rbacState.role !== 'owner' && rbacState.pinHash ? (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  placeholder="Owner PIN to unlock"
+                  value={unlockPin}
+                  onChange={(e) => setUnlockPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={async () => {
+                    const ok = await onSwitchRole?.('owner', staffNameInput, unlockPin);
+                    if (ok) setUnlockPin('');
+                  }}
+                >
+                  <Unlock size={14} aria-hidden="true" /> Unlock
+                </button>
+              </div>
+            ) : null}
+            <p className="field-hint" style={{ margin: 0 }}>
+              Active: <strong>{ROLE_META[rbacState.role]?.label || 'Owner'}</strong> — {ROLE_META[rbacState.role]?.desc}
+            </p>
+            <p className="field-hint" style={{ margin: 0 }}>
+              Note: Multi-device alag Google accounts ke liye Firestore <code>staffMembers</code> rules baad mein jode jayenge (ye device-level lock hai).
+            </p>
+          </div>
+        </div>
+
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 8, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Plug size={17} color="var(--brand)" aria-hidden="true" />
+            Live Integrations Status
+          </h2>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: '0.84rem' }}>
+            {[
+              { label: 'Gemini AI Agent', on: Boolean(serverCapabilities.aiConfigured), fallback: 'Built-in Hinglish AI active' },
+              { label: 'WhatsApp Cloud Auto-Send', on: Boolean(serverCapabilities.whatsappAutoSend), fallback: '1-click wa.me active' },
+              { label: 'WhatsApp Inbound Webhook', on: Boolean(serverCapabilities.whatsappWebhookConfigured), fallback: 'Needs WHATSAPP_VERIFY_TOKEN' },
+              { label: 'Razorpay Payment Links', on: Boolean(serverCapabilities.razorpayConfigured), fallback: 'All-UPI QR active' },
+              { label: 'Daily Auto-Cron Scheduler', on: Boolean(serverCapabilities.cronConfigured), fallback: 'Needs CRON_SECRET' },
+              { label: 'Android APK Asset Links', on: Boolean(serverCapabilities.assetLinksConfigured), fallback: 'PWA ready; add SHA-256 for TWA' }
+            ].map((item) => (
+              <div key={item.label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span>{item.label}</span>
+                <span className={`badge ${item.on ? 'badge-ok' : 'badge-neutral'}`} title={item.on ? 'Live API key configured' : item.fallback}>
+                  {item.on ? 'Connected' : item.fallback}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="panel">

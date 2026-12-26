@@ -35,8 +35,8 @@ export function extractPhoneFromText(text) {
 export function extractNameFromText(text) {
   const s = String(text || '').trim();
   const patterns = [
-    /(?:mera\s+naam|my\s+name\s+is|i\s+am|i'm|naam\s*:?|name\s*:?)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F .]{1,40}?)(?:\s+(?:hai|hu|hoon|from|and|aur|phone|no|number|mob|call|looking|want)\b|[,.\!]|$)/i,
-    /(?:^|\b)(?:this\s+is|main)\s+([a-zA-Z\u0900-\u097F][a-zA-Z\u0900-\u097F .]{1,32}?)(?:\s+(?:bol|hai|hu|hoon)\b|[,.\!]|$)/i
+    /(?:mera\s+naam|my\s+name\s+is|i\s+am|i'm|naam\s*:?|name\s*:?)\s+((?:[\p{L}\p{M}]|[ .]){2,40}?)(?:\s+(?:hai|hu|hoon|from|and|aur|phone|no|number|mob|call|looking|want)\b|[,.!]|$)/iu,
+    /(?:^|\b)(?:this\s+is|main)\s+((?:[\p{L}\p{M}]|[ .]){2,32}?)(?:\s+(?:bol|hai|hu|hoon)\b|[,.!]|$)/iu
   ];
   for (const re of patterns) {
     const m = re.exec(s);

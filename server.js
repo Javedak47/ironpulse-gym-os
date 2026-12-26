@@ -5,6 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { initializeApp, getApps, applicationDefault } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import {
+  addDaysIsoServer,
+  buildAssetLinksJson,
+  normalizeWaRecipient,
+  safeEqual,
+  verifyMetaSignature,
+  verifyRazorpaySignature
+} from './server-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -39,7 +47,15 @@ if (firebaseConfig?.projectId && firebaseConfig?.firestoreDatabaseId) {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '1mb' }));
+// Preserve rawBody bytes for HMAC webhook signature verification (WhatsApp & Razorpay)
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    }
+  })
+);
 
 // Security headers
 app.use((req, res, next) => {
@@ -49,65 +65,117 @@ app.use((req, res, next) => {
   next();
 });
 
+// Shared helper to verify Firebase ID token on authenticated endpoints
+async function requireFirebaseUser(req, res) {
+  if (!adminAuth) {
+    res.status(503).json({ error: 'Authentication service unavailable: Firebase Admin is not initialized.' });
+    return null;
+  }
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Missing Bearer token.' });
+    return null;
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken) {
+    res.status(401).json({ error: 'Empty Bearer token.' });
+    return null;
+  }
+  try {
+    return await adminAuth.verifyIdToken(idToken);
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired ID token.' });
+    return null;
+  }
+}
+
 app.get('/api/health', (_req, res) => {
+  const assetLinks = buildAssetLinksJson(
+    process.env.ANDROID_PACKAGE_NAME,
+    process.env.ANDROID_SHA256_FINGERPRINTS
+  );
   res.json({
     status: 'ok',
     service: 'ironpulse-gym-os',
     cloudConfigured: Boolean(firebaseConfig?.firestoreDatabaseId),
     aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     whatsappAutoSend: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID),
+    whatsappWebhookConfigured: Boolean(process.env.WHATSAPP_VERIFY_TOKEN),
+    razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
+    cronConfigured: Boolean(process.env.CRON_SECRET),
+    assetLinksConfigured: assetLinks.length > 0,
     time: new Date().toISOString()
   });
 });
 
-// Simple per-IP rate limit for optional public AI concierge endpoint
-const aiRateBuckets = new Map();
-function allowAiRequest(ip) {
-  const now = Date.now();
-  const windowMs = 60000;
-  const maxReqs = 20;
-  const recent = (aiRateBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
-  if (recent.length >= maxReqs) return false;
-  recent.push(now);
-  aiRateBuckets.set(ip, recent);
-  if (aiRateBuckets.size > 500) {
-    for (const [k, v] of aiRateBuckets.entries()) {
-      if (!v.length || now - v[v.length - 1] > windowMs) aiRateBuckets.delete(k);
+// Simple per-IP rate limit buckets
+function createRateLimiter(maxReqs = 20, windowMs = 60000) {
+  const buckets = new Map();
+  return (ip) => {
+    const now = Date.now();
+    const recent = (buckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= maxReqs) return false;
+    recent.push(now);
+    buckets.set(ip, recent);
+    if (buckets.size > 500) {
+      for (const [k, v] of buckets.entries()) {
+        if (!v.length || now - v[v.length - 1] > windowMs) buckets.delete(k);
+      }
     }
-  }
-  return true;
+    return true;
+  };
 }
 
-// Optional live Gemini Helium endpoint (falls back cleanly to built-in Hinglish Sales AI when key is unset)
-app.post('/api/ai-agent/chat', async (req, res) => {
-  const ip = req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
-  if (!allowAiRequest(ip)) {
-    return res.status(429).json({ error: 'Too many chat requests. Please wait a minute.' });
-  }
+const allowAiRequest = createRateLimiter(20, 60000);
+const allowWaRequest = createRateLimiter(30, 60000);
 
-  const message = String(req.body?.message || '').trim().slice(0, 800);
-  if (!message) {
-    return res.status(400).json({ error: 'Message is required.' });
-  }
+function getClientIp(req) {
+  return req.headers['x-forwarded-for']?.toString().split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+}
 
+// Helper: call Gemini Helium Interactions API with concise Hinglish sales prompt
+async function callGeminiChat({ message, history = [], publicSnapshot = {} }) {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return res.json({ mode: 'local_fallback', reply: null });
-  }
+  if (!apiKey) return null;
 
-  const snap = req.body?.publicSnapshot && typeof req.body.publicSnapshot === 'object' ? req.body.publicSnapshot : {};
+  const snap = publicSnapshot && typeof publicSnapshot === 'object' ? publicSnapshot : {};
   const plansText = Array.isArray(snap.plans)
-    ? snap.plans.slice(0, 6).map((p) => `${p.name}: Rs ${p.price}/${p.durationDays}d`).join('; ')
+    ? snap.plans
+        .slice(0, 8)
+        .map((p) => `${String(p.name || 'Plan').slice(0, 60)}: Rs ${Number(p.price || 0)}/${Number(p.durationDays || 30)}d`)
+        .join('; ')
     : '';
-  const systemInstruction =
-    `You are the friendly Hinglish AI Receptionist for ${String(snap.gymName || 'IronPulse Fitness Studio').slice(0, 80)}. ` +
-    `Timings: ${String(snap.openTime || '05:30')}-${String(snap.closeTime || '22:30')}. ` +
-    `City/Address: ${String(snap.city || snap.address || '')}. Plans: ${plansText}. ` +
-    `Keep replies concise (3-5 lines max) in warm Hinglish. Always guide new visitors toward booking a Free Trial by asking for Name, 10-digit Phone, Goal, and preferred slot. Never promise fake discounts or invent prices.`;
+  const classesText = Array.isArray(snap.classes)
+    ? snap.classes
+        .slice(0, 6)
+        .map((c) => `${String(c.name || 'Class').slice(0, 40)} (${String(c.time || '')})`)
+        .join('; ')
+    : '';
 
+  const systemInstruction =
+    `You are the warm, high-converting Hinglish AI Receptionist & Sales Advisor for ${String(snap.gymName || 'IronPulse Fitness Studio').slice(0, 80)}. ` +
+    `Timings: ${String(snap.openTime || '05:30')}-${String(snap.closeTime || '22:30')}. ` +
+    `Location: ${String(snap.address || '')} ${String(snap.city || '')}. ` +
+    (plansText ? `Membership Plans: ${plansText}. ` : '') +
+    (classesText ? `Classes: ${classesText}. ` : '') +
+    `Rules: (1) Reply in friendly, natural Hinglish (3-5 crisp lines max). ` +
+    `(2) Never invent fake prices, medical advice, or unauthorized discounts. ` +
+    `(3) Always guide new prospects toward visiting the gym by asking for Name, 10-digit Phone, Fitness Goal, and preferred trial slot (Morning/Evening). ` +
+    `(4) If they already shared their phone, warmly confirm the team will reserve their free trial slot without duplicate follow-ups.`;
+
+  const safeHistory = Array.isArray(history)
+    ? history
+        .slice(-6)
+        .map((m) => `${m?.role === 'assistant' || m?.role === 'bot' ? 'Assistant' : 'Visitor'}: ${String(m?.text || '').trim().slice(0, 300)}`)
+        .filter((line) => line.length > 10)
+        .join('\n')
+    : '';
+
+  const promptInput = safeHistory ? `${safeHistory}\nVisitor: ${message}` : message;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
     const resp = await fetch('https://generativelanguage.googleapis.com/v1/interactions', {
       method: 'POST',
       headers: {
@@ -117,14 +185,11 @@ app.post('/api/ai-agent/chat', async (req, res) => {
       body: JSON.stringify({
         model: 'gemini-helium',
         system_instruction: systemInstruction,
-        input: message
+        input: promptInput
       }),
       signal: controller.signal
     });
-    clearTimeout(timer);
-    if (!resp.ok) {
-      return res.json({ mode: 'local_fallback', reply: null });
-    }
+    if (!resp.ok) return null;
     const data = await resp.json();
     let replyText = '';
     if (typeof data?.output_text === 'string' && data.output_text.trim()) {
@@ -140,37 +205,479 @@ app.post('/api/ai-agent/chat', async (req, res) => {
           .trim();
       }
     }
-    if (!replyText) return res.json({ mode: 'local_fallback', reply: null });
-    return res.json({ mode: 'gemini', reply: replyText.slice(0, 1200) });
+    return replyText ? replyText.slice(0, 1200) : null;
   } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Helper: send a single text message via Meta WhatsApp Cloud API
+async function sendWhatsAppCloudMessage(toPhone, text) {
+  const token = process.env.WHATSAPP_TOKEN;
+  const phoneId = process.env.WHATSAPP_PHONE_ID;
+  if (!token || !phoneId) {
+    return { sent: false, reason: 'not_configured' };
+  }
+  const to = normalizeWaRecipient(toPhone);
+  const body = String(text || '').trim().slice(0, 1200);
+  if (!to || !body) {
+    return { sent: false, reason: 'invalid_payload' };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const resp = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(phoneId)}/messages`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'text',
+        text: { preview_url: false, body }
+      }),
+      signal: controller.signal
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return { sent: false, reason: data?.error?.message || `Meta API HTTP ${resp.status}` };
+    }
+    return { sent: true, messageId: data?.messages?.[0]?.id || '', to };
+  } catch (err) {
+    return { sent: false, reason: err?.message || 'network_error' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Optional live Gemini Helium endpoint (falls back cleanly to built-in Hinglish Sales AI when key is unset)
+app.post('/api/ai-agent/chat', async (req, res) => {
+  if (!allowAiRequest(getClientIp(req))) {
+    return res.status(429).json({ error: 'Too many chat requests. Please wait a minute.' });
+  }
+  const message = String(req.body?.message || '').trim().slice(0, 800);
+  if (!message) {
+    return res.status(400).json({ error: 'Message is required.' });
+  }
+  const reply = await callGeminiChat({
+    message,
+    history: req.body?.history,
+    publicSnapshot: req.body?.publicSnapshot
+  });
+  if (!reply) {
     return res.json({ mode: 'local_fallback', reply: null });
+  }
+  return res.json({ mode: 'gemini', reply });
+});
+
+// Authenticated WhatsApp Cloud API auto-send endpoint (returns ready wa.me fallback when unconfigured)
+app.post('/api/whatsapp/send', async (req, res) => {
+  if (!allowWaRequest(getClientIp(req))) {
+    return res.status(429).json({ error: 'Too many WhatsApp requests. Please wait a minute.' });
+  }
+  const decoded = await requireFirebaseUser(req, res);
+  if (!decoded) return;
+
+  const phone = String(req.body?.phone || '').trim();
+  const message = String(req.body?.message || '').trim().slice(0, 1200);
+  const logId = String(req.body?.logId || '').trim().slice(0, 128);
+  const recipient = normalizeWaRecipient(phone);
+  if (!recipient || !message) {
+    return res.status(400).json({ error: 'Valid phone number and message are required.' });
+  }
+  const waUrl = `https://wa.me/${recipient}?text=${encodeURIComponent(message)}`;
+
+  if (!process.env.WHATSAPP_TOKEN || !process.env.WHATSAPP_PHONE_ID) {
+    return res.status(503).json({
+      sent: false,
+      fallback: 'wa_me',
+      waUrl,
+      error: 'WhatsApp Cloud API credentials are not configured. Use the 1-click wa.me link.'
+    });
+  }
+
+  const result = await sendWhatsAppCloudMessage(recipient, message);
+  if (!result.sent) {
+    return res.status(502).json({
+      sent: false,
+      fallback: 'wa_me',
+      waUrl,
+      error: result.reason || 'WhatsApp API dispatch failed.'
+    });
+  }
+
+  if (adminDb && logId) {
+    try {
+      const ref = adminDb.collection('automationLogs').doc(logId);
+      const snap = await ref.get();
+      if (snap.exists && snap.data()?.ownerId === decoded.uid) {
+        await ref.update({ status: 'sent', sentAt: new Date().toISOString() });
+      }
+    } catch {
+      // Non-fatal: message already delivered
+    }
+  }
+  return res.json({ sent: true, messageId: result.messageId, to: result.to });
+});
+
+// Meta WhatsApp Webhook Verification (GET)
+app.get('/api/whatsapp/webhook', (req, res) => {
+  const verifyToken = process.env.WHATSAPP_VERIFY_TOKEN;
+  if (!verifyToken) {
+    return res.status(503).json({ error: 'WHATSAPP_VERIFY_TOKEN is not configured.' });
+  }
+  const mode = String(req.query['hub.mode'] || '');
+  const token = String(req.query['hub.verify_token'] || '');
+  const challenge = String(req.query['hub.challenge'] || '');
+  if (mode === 'subscribe' && safeEqual(token, verifyToken) && challenge) {
+    return res.status(200).type('text/plain').send(challenge);
+  }
+  return res.status(403).json({ error: 'Webhook verification failed.' });
+});
+
+// Meta WhatsApp Inbound Messages Webhook (POST) — HMAC-SHA256 verified
+app.post('/api/whatsapp/webhook', async (req, res) => {
+  const appSecret = process.env.WHATSAPP_APP_SECRET;
+  if (!appSecret) {
+    return res.status(503).json({ error: 'WHATSAPP_APP_SECRET is not configured.' });
+  }
+  const sig = req.headers['x-hub-signature-256'];
+  if (!verifyMetaSignature(req.rawBody, sig, appSecret)) {
+    return res.status(403).json({ error: 'Invalid webhook signature.' });
+  }
+
+  const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
+  let inboundCount = 0;
+  let repliedCount = 0;
+
+  for (const entry of entries) {
+    const changes = Array.isArray(entry?.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const messages = Array.isArray(change?.value?.messages) ? change.value.messages : [];
+      for (const msg of messages) {
+        if (msg?.type === 'text' && msg?.from && msg?.text?.body) {
+          inboundCount += 1;
+          if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID) {
+            const text = String(msg.text.body).slice(0, 600);
+            const aiReply =
+              (await callGeminiChat({ message: text })) ||
+              'Namaste! IronPulse Fitness Studio mein aapka swagat hai 💪 Free Trial slot book karne ke liye apna Naam, Goal (Fat Loss / Muscle Gain) aur Morning/Evening time reply karein!';
+            const sendRes = await sendWhatsAppCloudMessage(msg.from, aiReply);
+            if (sendRes.sent) repliedCount += 1;
+          }
+        }
+      }
+    }
+  }
+  return res.status(200).json({ ok: true, inboundCount, repliedCount });
+});
+
+// Scheduled Daily Automation Cron endpoint (Cloud Scheduler / external cron with Bearer CRON_SECRET)
+app.post('/api/automation/cron', async (req, res) => {
+  const cronSecret = process.env.CRON_SECRET;
+  if (!cronSecret) {
+    return res.status(503).json({ error: 'CRON_SECRET is not configured.' });
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!safeEqual(token, cronSecret)) {
+    return res.status(401).json({ error: 'Unauthorized cron request.' });
+  }
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Firebase Admin is not initialized.' });
+  }
+
+  const dryRun = req.body?.dryRun !== false;
+  const targetOwnerId = String(req.body?.ownerId || '').trim();
+  const today = new Date().toISOString().slice(0, 10);
+  const todayMs = new Date(`${today}T00:00:00.000Z`).getTime();
+
+  try {
+    const gymsSnap = targetOwnerId
+      ? [await adminDb.collection('gyms').doc(targetOwnerId).get()].filter((d) => d.exists)
+      : (await adminDb.collection('gyms').limit(50).get()).docs;
+
+    const results = [];
+    for (const gymDoc of gymsSnap) {
+      const uid = gymDoc.id;
+      const gym = gymDoc.data() || {};
+      const membersSnap = await adminDb.collection('members').where('ownerId', '==', uid).get();
+      const leadsSnap = await adminDb.collection('leads').where('ownerId', '==', uid).get();
+      const expiring = [];
+      const overdue = [];
+      membersSnap.forEach((docSnap) => {
+        const m = docSnap.data();
+        if (m.status === 'frozen' || !m.expiryDate) return;
+        const expMs = new Date(`${String(m.expiryDate).slice(0, 10)}T00:00:00.000Z`).getTime();
+        if (!Number.isFinite(expMs)) return;
+        const diff = Math.round((expMs - todayMs) / 86400000);
+        if (diff >= 0 && diff <= Number(gym.graceDays ?? 3)) {
+          expiring.push({ id: docSnap.id, name: m.name, phone: m.phone, diff });
+        } else if (diff < 0) {
+          overdue.push({ id: docSnap.id, name: m.name, phone: m.phone, diff: Math.abs(diff) });
+        }
+      });
+
+      let queuedCount = 0;
+      let dispatchedCount = 0;
+      if (!dryRun && (expiring.length || overdue.length)) {
+        const existingSnap = await adminDb
+          .collection('automationLogs')
+          .where('ownerId', '==', uid)
+          .get();
+        const sentToday = new Set();
+        existingSnap.forEach((d) => {
+          const l = d.data();
+          if (String(l.triggeredAt || '').slice(0, 10) === today) {
+            sentToday.add(`${l.ruleId || ''}:${l.targetId || ''}`);
+          }
+        });
+        const nowIso = new Date().toISOString();
+        const candidates = [
+          ...expiring.map((m) => ({
+            ruleId: 'cron-expiry',
+            ruleName: 'Daily Cron: Expiry Reminder',
+            targetId: m.id,
+            targetName: m.name,
+            phone: m.phone,
+            message: `Namaste ${m.name} ji! ${gym.name || 'IronPulse'} membership ${m.diff} din mein expire ho rahi hai. Timely renew karke workout streak continue rakhein!`
+          })),
+          ...overdue.map((m) => ({
+            ruleId: 'cron-overdue',
+            ruleName: 'Daily Cron: Overdue Follow-up',
+            targetId: m.id,
+            targetName: m.name,
+            phone: m.phone,
+            message: `Hi ${m.name} ji! ${gym.name || 'IronPulse'} membership ${m.diff} din se overdue hai. Aaj renew karein aur apna fitness routine wapas start karein!`
+          }))
+        ];
+        for (const c of candidates.slice(0, 50)) {
+          const key = `${c.ruleId}:${c.targetId}`;
+          if (sentToday.has(key)) continue;
+          sentToday.add(key);
+          let status = 'queued';
+          let sentAt = '';
+          if (c.phone && process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID) {
+            const sendRes = await sendWhatsAppCloudMessage(c.phone, c.message);
+            if (sendRes.sent) {
+              status = 'sent';
+              sentAt = new Date().toISOString();
+              dispatchedCount += 1;
+            }
+          }
+          await adminDb.collection('automationLogs').add({
+            ownerId: uid,
+            ruleId: c.ruleId,
+            ruleName: c.ruleName,
+            targetType: 'member',
+            targetId: c.targetId,
+            targetName: c.targetName,
+            phone: c.phone || '',
+            channel: 'whatsapp',
+            message: c.message.slice(0, 1200),
+            status,
+            triggeredAt: nowIso,
+            sentAt
+          });
+          queuedCount += 1;
+        }
+      }
+
+      results.push({
+        ownerId: uid,
+        expiringCount: expiring.length,
+        overdueCount: overdue.length,
+        pendingLeadsCount: leadsSnap.docs.filter((d) => !['converted', 'lost'].includes(d.data().stage)).length,
+        queuedCount,
+        dispatchedCount
+      });
+    }
+
+    return res.json({ ok: true, date: today, dryRun, gymsProcessed: results.length, results });
+  } catch (err) {
+    console.error('Cron execution failed:', err.message);
+    return res.status(500).json({ error: 'Cron automation execution failed.' });
+  }
+});
+
+// Authenticated Razorpay Payment Link creator (falls back gracefully to NPCI UPI deep link)
+app.post('/api/payments/razorpay/create-link', async (req, res) => {
+  const decoded = await requireFirebaseUser(req, res);
+  if (!decoded) return;
+
+  const amountInr = Number(req.body?.amount || 0);
+  const invoiceNo = String(req.body?.invoiceNo || 'IP-INV').slice(0, 40);
+  const memberName = String(req.body?.memberName || 'Member').slice(0, 80);
+  const memberPhone = String(req.body?.memberPhone || '').slice(0, 20);
+  const upiId = String(req.body?.upiId || '').trim();
+  const payeeName = String(req.body?.payeeName || 'IronPulse Gym').trim();
+  const paymentDocId = String(req.body?.paymentId || '').trim().slice(0, 128);
+  const memberId = String(req.body?.memberId || '').trim().slice(0, 128);
+  const durationDays = Math.max(0, Math.min(3650, Number(req.body?.durationDays || 0)));
+
+  if (!Number.isFinite(amountInr) || amountInr <= 0) {
+    return res.status(400).json({ error: 'Amount must be greater than 0.' });
+  }
+
+  const upiFallback = upiId
+    ? `upi://pay?${new URLSearchParams({
+        pa: upiId,
+        pn: payeeName.slice(0, 60),
+        am: amountInr.toFixed(2),
+        cu: 'INR',
+        tn: `Invoice ${invoiceNo}`,
+        tr: invoiceNo.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 35)
+      }).toString()}`
+    : '';
+
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET;
+  if (!keyId || !keySecret) {
+    return res.status(503).json({
+      created: false,
+      fallback: 'upi_uri',
+      upiUri: upiFallback,
+      error: 'Razorpay API keys are not configured. Use the All-UPI payment link instead.'
+    });
+  }
+
+  try {
+    const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const resp = await fetch('https://api.razorpay.com/v1/payment_links', {
+      method: 'POST',
+      headers: {
+        Authorization: `Basic ${authToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        amount: Math.round(amountInr * 100),
+        currency: 'INR',
+        reference_id: invoiceNo.replace(/[^a-zA-Z0-9-_]/g, '').slice(0, 40),
+        description: `Gym Invoice ${invoiceNo} — ${memberName}`,
+        customer: {
+          name: memberName,
+          contact: normalizeWaRecipient(memberPhone) || undefined
+        },
+        notify: { sms: false, email: false },
+        notes: {
+          ownerId: decoded.uid,
+          invoiceNo,
+          paymentId: paymentDocId,
+          memberId,
+          durationDays: String(durationDays)
+        }
+      })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return res.status(502).json({
+        created: false,
+        fallback: 'upi_uri',
+        upiUri: upiFallback,
+        error: data?.error?.description || 'Razorpay payment link creation failed.'
+      });
+    }
+    return res.json({
+      created: true,
+      id: data.id,
+      shortUrl: data.short_url,
+      status: data.status
+    });
+  } catch (err) {
+    return res.status(502).json({
+      created: false,
+      fallback: 'upi_uri',
+      upiUri: upiFallback,
+      error: err?.message || 'Razorpay request failed.'
+    });
+  }
+});
+
+// Razorpay Webhook (HMAC-SHA256 verified) — idempotently marks invoice paid & extends expiry
+app.post('/api/payments/razorpay/webhook', async (req, res) => {
+  const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+  if (!secret) {
+    return res.status(503).json({ error: 'RAZORPAY_WEBHOOK_SECRET is not configured.' });
+  }
+  const sig = req.headers['x-razorpay-signature'];
+  if (!verifyRazorpaySignature(req.rawBody, sig, secret)) {
+    return res.status(401).json({ error: 'Invalid Razorpay webhook signature.' });
+  }
+
+  const event = String(req.body?.event || '');
+  if (!['payment.captured', 'payment_link.paid'].includes(event)) {
+    return res.json({ ok: true, ignored: true, event });
+  }
+
+  const entity =
+    req.body?.payload?.payment?.entity || req.body?.payload?.payment_link?.entity || {};
+  const notes = entity?.notes || {};
+  const ownerId = String(notes.ownerId || '').trim();
+  const paymentId = String(notes.paymentId || '').trim();
+  const memberId = String(notes.memberId || '').trim();
+  const durationDays = Math.max(0, Math.min(3650, Number(notes.durationDays || 0)));
+  const payRef = String(entity.id || req.body?.payload?.payment?.entity?.id || '').slice(0, 100);
+
+  if (!adminDb || !ownerId || !paymentId) {
+    return res.json({ ok: true, reconciled: false, reason: 'missing_metadata_or_db' });
+  }
+
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const outcome = await adminDb.runTransaction(async (tx) => {
+      const payRefDoc = adminDb.collection('payments').doc(paymentId);
+      const paySnap = await tx.get(payRefDoc);
+      if (!paySnap.exists) return 'payment_not_found';
+      const payData = paySnap.data() || {};
+      if (payData.ownerId !== ownerId) return 'owner_mismatch';
+      if (payData.status === 'paid') return 'already_paid';
+
+      tx.update(payRefDoc, {
+        status: 'paid',
+        paidDate: payData.paidDate || today,
+        method: entity.method === 'card' ? 'card' : entity.method === 'netbanking' ? 'bank' : 'upi',
+        reference: payRef || payData.reference || 'RAZORPAY'
+      });
+
+      if (memberId && durationDays > 0) {
+        const memRef = adminDb.collection('members').doc(memberId);
+        const memSnap = await tx.get(memRef);
+        if (memSnap.exists && memSnap.data()?.ownerId === ownerId) {
+          const curExp = String(memSnap.data()?.expiryDate || '');
+          const baseDate = curExp > today ? curExp : today;
+          tx.update(memRef, {
+            expiryDate: addDaysIsoServer(baseDate, durationDays),
+            dueAmount: 0,
+            status: 'active',
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }
+      return 'reconciled';
+    });
+
+    return res.json({ ok: true, event, outcome });
+  } catch (err) {
+    console.error('Razorpay webhook reconciliation error:', err.message);
+    return res.status(500).json({ error: 'Webhook reconciliation failed.' });
   }
 });
 
 // Authenticated automation digest endpoint using Firebase Admin SDK
 app.get('/api/automation/digest', async (req, res) => {
-  if (!adminAuth || !adminDb) {
+  if (!adminDb) {
     return res.status(503).json({
       error: 'Cloud digest unavailable: Firebase Admin is not initialized.'
     });
   }
-
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Missing Bearer token.' });
-  }
-
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken) {
-    return res.status(401).json({ error: 'Empty Bearer token.' });
-  }
-
-  let decoded;
-  try {
-    decoded = await adminAuth.verifyIdToken(idToken);
-  } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired ID token.' });
-  }
+  const decoded = await requireFirebaseUser(req, res);
+  if (!decoded) return;
 
   const uid = decoded.uid;
   try {
@@ -269,6 +776,17 @@ app.get('/api/automation/digest', async (req, res) => {
 // Return 404 JSON for unknown API endpoints instead of SPA index.html
 app.all('/api/{*splat}', (_req, res) => {
   res.status(404).json({ error: 'API route not found.' });
+});
+
+// Android Digital Asset Links for Trusted Web Activity (.apk) verification
+app.get('/.well-known/assetlinks.json', (_req, res) => {
+  const dynamicLinks = buildAssetLinksJson(
+    process.env.ANDROID_PACKAGE_NAME,
+    process.env.ANDROID_SHA256_FINGERPRINTS
+  );
+  res.setHeader('Content-Type', 'application/json');
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.json(dynamicLinks);
 });
 
 // Serve static built frontend

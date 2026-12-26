@@ -370,6 +370,26 @@ export function buildUpiUri({ upiId, payeeName, amount, note, tr }) {
   return `upi://pay?${params.toString()}`;
 }
 
+export function isValidUpiId(upiId) {
+  return /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9]{2,32}$/.test(String(upiId || '').trim());
+}
+
+/**
+ * Generates direct intent links for all major Indian UPI apps from a single invoice payload.
+ */
+export function buildUpiAppLinks(payload) {
+  const generic = buildUpiUri(payload);
+  if (!generic) return [];
+  const query = generic.slice('upi://pay?'.length);
+  return [
+    { id: 'upi', label: 'Any UPI App', href: generic, brand: 'NPCI UPI' },
+    { id: 'gpay', label: 'GPay', href: `tez://upi/pay?${query}`, brand: 'Google Pay' },
+    { id: 'phonepe', label: 'PhonePe', href: `phonepe://pay?${query}`, brand: 'PhonePe' },
+    { id: 'paytm', label: 'Paytm', href: `paytmmp://pay?${query}`, brand: 'Paytm' },
+    { id: 'bhim', label: 'BHIM', href: `bhim://pay?${query}`, brand: 'BHIM UPI' }
+  ];
+}
+
 export function encodePortalPayload(obj) {
   try {
     const json = JSON.stringify(obj);
