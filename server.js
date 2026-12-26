@@ -784,11 +784,13 @@ const allowMemberLogin = createRateLimiter(15, 60000);
 async function buildMemberPortalSnapshot(memberDoc) {
   const m = memberDoc.data() || {};
   const ownerId = m.ownerId;
-  const [gymSnap, woSnap, dietSnap, attSnap] = await Promise.all([
+  const [gymSnap, woSnap, dietSnap, attSnap, paySnap, classSnap] = await Promise.all([
     adminDb.collection('gyms').doc(ownerId).get(),
     adminDb.collection('workouts').where('ownerId', '==', ownerId).limit(30).get(),
     adminDb.collection('diets').where('ownerId', '==', ownerId).limit(30).get(),
-    adminDb.collection('attendance').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(20).get()
+    adminDb.collection('attendance').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(30).get(),
+    adminDb.collection('payments').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(15).get(),
+    adminDb.collection('classes').where('ownerId', '==', ownerId).limit(20).get()
   ]);
   const gym = gymSnap.exists ? gymSnap.data() || {} : {};
   const memberNameLower = String(m.name || '').trim().toLowerCase();
@@ -801,11 +803,35 @@ async function buildMemberPortalSnapshot(memberDoc) {
   const recentAttendance = attSnap.docs
     .map((d) => d.data())
     .sort((a, b) => String(b.checkInAt || '').localeCompare(String(a.checkInAt || '')))
-    .slice(0, 5)
+    .slice(0, 14)
     .map((a) => ({
       dateKey: a.dateKey || '',
       checkInAt: a.checkInAt || '',
       gateResult: a.gateResult || 'allowed'
+    }));
+  const recentPayments = paySnap.docs
+    .map((d) => d.data())
+    .sort((a, b) => String(b.paidDate || b.createdAt || '').localeCompare(String(a.paidDate || a.createdAt || '')))
+    .slice(0, 6)
+    .map((p) => ({
+      invoiceNo: p.invoiceNo || '',
+      planName: p.planName || '',
+      totalAmount: Number(p.totalAmount || 0),
+      paidDate: p.paidDate || '',
+      method: p.method || 'upi',
+      status: p.status || 'paid'
+    }));
+  const classes = classSnap.docs
+    .map((d) => d.data())
+    .filter((c) => c.status !== 'cancelled')
+    .slice(0, 6)
+    .map((c) => ({
+      name: c.name || 'Class',
+      trainerName: c.trainerName || '',
+      daySchedule: c.daySchedule || '',
+      timeSlot: c.timeSlot || '',
+      room: c.room || '',
+      status: c.status || 'open'
     }));
 
   const today = new Date().toISOString().slice(0, 10);
@@ -815,28 +841,48 @@ async function buildMemberPortalSnapshot(memberDoc) {
     memberId: memberDoc.id,
     code: m.code || '',
     name: m.name || 'Member',
+    goal: m.goal || 'Fitness',
+    locker: m.locker || '',
     planName: m.planName || 'Membership',
+    startDate: m.startDate || '',
     expiryDate: m.expiryDate || '',
     status,
     streak: Number(m.streak || 0),
+    totalVisits: Number(m.totalVisits || 0),
     trainerName: m.trainerName || '',
     dueAmount: Number(m.dueAmount || 0),
     gymName: gym.name || 'IronPulse Fitness Studio',
     gymPhone: gym.phone || '',
+    gymAddress: gym.address || '',
+    gymCity: gym.city || '',
+    openTime: gym.openTime || '05:30',
+    closeTime: gym.closeTime || '22:30',
     upiId: gym.upiId || '',
+    upiPayeeName: gym.upiPayeeName || gym.name || 'IronPulse Fitness Studio',
     workout: workoutDoc
-      ? { name: workoutDoc.name || 'Workout Plan', scheduleText: workoutDoc.scheduleText || '' }
+      ? {
+          name: workoutDoc.name || 'Workout Plan',
+          goal: workoutDoc.goal || '',
+          level: workoutDoc.level || '',
+          daysPerWeek: Number(workoutDoc.daysPerWeek || 0),
+          scheduleText: workoutDoc.scheduleText || ''
+        }
       : null,
     diet: dietDoc
       ? {
           name: dietDoc.name || 'Diet Plan',
+          type: dietDoc.type || '',
+          goal: dietDoc.goal || '',
           calories: Number(dietDoc.calories || 0),
           proteinG: Number(dietDoc.proteinG || 0),
           carbsG: Number(dietDoc.carbsG || 0),
+          fatsG: Number(dietDoc.fatsG || 0),
           mealsText: dietDoc.mealsText || ''
         }
       : null,
-    recentAttendance
+    recentAttendance,
+    recentPayments,
+    classes
   };
 }
 

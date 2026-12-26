@@ -1287,25 +1287,50 @@ export default function App() {
       memberId: m.id,
       code: m.code,
       name: m.name,
+      goal: m.goal || 'Fitness',
+      locker: m.locker || '',
       planName: m.planName,
+      startDate: m.startDate || '',
       expiryDate: m.expiryDate,
       status: deriveMemberStatus(m),
       streak: m.streak || 0,
+      totalVisits: m.totalVisits || 0,
       trainerName: m.trainerName || '',
       dueAmount: Number(m.dueAmount || 0),
       gymName: previewSeed.gym.name,
       gymPhone: previewSeed.gym.phone,
+      gymAddress: previewSeed.gym.address || '',
+      gymCity: previewSeed.gym.city || '',
+      openTime: previewSeed.gym.openTime || '05:30',
+      closeTime: previewSeed.gym.closeTime || '22:30',
       upiId: previewSeed.gym.upiId,
-      workout: wo ? { name: wo.name, scheduleText: wo.scheduleText } : null,
-      diet: diet ? { name: diet.name, calories: diet.calories, proteinG: diet.proteinG, carbsG: diet.carbsG, mealsText: diet.mealsText } : null,
+      upiPayeeName: previewSeed.gym.upiPayeeName || previewSeed.gym.name,
+      workout: wo
+        ? { name: wo.name, goal: wo.goal || '', level: wo.level || '', daysPerWeek: wo.daysPerWeek || 0, scheduleText: wo.scheduleText }
+        : null,
+      diet: diet
+        ? { name: diet.name, type: diet.type || '', calories: diet.calories, proteinG: diet.proteinG, carbsG: diet.carbsG, fatsG: diet.fatsG || 0, mealsText: diet.mealsText }
+        : null,
       recentAttendance: previewSeed.attendance
         .filter((a) => a.memberId === m.id)
-        .slice(0, 5)
-        .map((a) => ({ dateKey: a.dateKey, checkInAt: a.checkInAt, gateResult: a.gateResult }))
+        .slice(0, 14)
+        .map((a) => ({ dateKey: a.dateKey, checkInAt: a.checkInAt, gateResult: a.gateResult })),
+      recentPayments: previewSeed.payments
+        .filter((p) => p.memberId === m.id)
+        .slice(0, 6)
+        .map((p) => ({ invoiceNo: p.invoiceNo, planName: p.planName, totalAmount: p.totalAmount, paidDate: p.paidDate, method: p.method, status: p.status })),
+      classes: previewSeed.classes.slice(0, 6).map((c) => ({
+        name: c.name,
+        trainerName: c.trainerName,
+        daySchedule: c.daySchedule,
+        timeSlot: c.timeSlot,
+        room: c.room,
+        status: c.status
+      }))
     };
     setMemberSession({ token: '', demo: true, snapshot: demoSnapshot });
     setOwnerPreviewMode(false);
-    toast(`Demo Member Pass khul gaya (${m.code})!`, 'ok');
+    toast(`Demo Member App khul gaya (${m.code})!`, 'ok');
   };
 
   const handleMemberLogout = () => {
@@ -1345,6 +1370,8 @@ export default function App() {
       <>
         <MemberPortalView
           snapshot={portalSnapshot}
+          colorScheme={colorScheme}
+          onToggleTheme={toggleQuickTheme}
           onToast={toast}
           onExit={() => {
             setPortalSnapshot(null);
@@ -1369,6 +1396,8 @@ export default function App() {
         <MemberPortalView
           snapshot={memberSession.snapshot}
           memberMode
+          colorScheme={colorScheme}
+          onToggleTheme={toggleQuickTheme}
           onToast={toast}
           onExit={handleMemberLogout}
         />

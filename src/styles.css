@@ -1828,6 +1828,303 @@ dialog.nav-drawer::backdrop {
   padding-block: 11px;
 }
 
+/* ==================== DEDICATED MEMBER APP PORTAL ==================== */
+.member-app {
+  min-block-size: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: radial-gradient(circle at top left, rgba(16, 185, 129, 0.14), transparent 42%),
+    radial-gradient(circle at top right, var(--brand-soft), transparent 40%),
+    var(--bg);
+  padding-block-end: calc(78px + env(safe-area-inset-bottom, 0px));
+}
+
+.member-app-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 20;
+  inline-size: 100%;
+  display: flex;
+  justify-content: center;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(12px);
+  border-block-end: 1px solid var(--border);
+}
+
+.member-app-header-inner {
+  inline-size: min(560px, 100%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+.member-app-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+
+.member-app-brand img {
+  inline-size: 34px;
+  block-size: 34px;
+  border-radius: 9px;
+  object-fit: cover;
+}
+
+.member-app-brand strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-app-brand span {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ok);
+}
+
+.member-app-main {
+  inline-size: min(560px, 100%);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.member-hero {
+  border-radius: 20px;
+  padding: 20px 18px;
+  color: #fff;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #065f46 100%);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.member-hero.status-overdue {
+  background: linear-gradient(135deg, #1f172a 0%, #450a0a 55%, #991b1b 100%);
+}
+
+.member-hero.status-expiring {
+  background: linear-gradient(135deg, #1e1b2e 0%, #78350f 65%, #b45309 100%);
+}
+
+.member-hero.status-frozen {
+  background: linear-gradient(135deg, #0f172a 0%, #334155 100%);
+}
+
+.member-hero-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.member-hero-name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.65rem;
+  line-height: 1.1;
+}
+
+.member-progress-track {
+  inline-size: 100%;
+  block-size: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+}
+
+.member-progress-fill {
+  block-size: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #34d399, #fb923c);
+}
+
+.member-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.member-stat-box {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 8px;
+  text-align: center;
+}
+
+.member-stat-box strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.35rem;
+  line-height: 1.15;
+}
+
+.member-stat-box span {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+}
+
+.member-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.member-quick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 13px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.member-quick-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.member-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.member-card h2,
+.member-card h3 {
+  margin: 0;
+  font-size: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.member-week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+
+.member-week-day {
+  padding: 8px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  text-align: center;
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+}
+
+.member-week-day.hit {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: #10b981;
+  color: var(--ok);
+  font-weight: 800;
+}
+
+.member-timer-display {
+  font-family: var(--font-display);
+  font-size: 2.8rem;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  padding-block: 8px;
+}
+
+.member-pass-frame {
+  border-radius: 22px;
+  padding: 24px 18px;
+  background: linear-gradient(155deg, #0b1120 0%, #1e293b 65%, #7c2d12 100%);
+  color: #fff;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  box-shadow: var(--shadow-lg);
+}
+
+.member-app-nav {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  background: color-mix(in srgb, var(--surface) 95%, transparent);
+  backdrop-filter: blur(12px);
+  border-block-start: 1px solid var(--border);
+  padding-block-end: env(safe-area-inset-bottom, 0px);
+}
+
+.member-app-nav-inner {
+  inline-size: min(560px, 100%);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.member-nav-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 9px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.member-nav-btn.active {
+  color: var(--brand);
+}
+
+@media (max-width: 420px) {
+  .member-stats-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media print {
+  .member-app {
+    padding-block-end: 0;
+    background: #fff !important;
+  }
+  .member-app-header,
+  .member-app-nav {
+    display: none !important;
+  }
+}
+
 /* ==================== LIVE CAMERA QR SCANNER ==================== */
 .scanner-box {
   position: relative;
