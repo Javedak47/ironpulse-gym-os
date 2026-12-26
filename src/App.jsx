@@ -24,9 +24,11 @@ import {
   Lock,
   LogIn,
   Menu,
+  Mic,
   Moon,
   QrCode,
   ReceiptIndianRupee,
+  Search,
   Settings,
   Sparkles,
   Sun,
@@ -72,6 +74,13 @@ import {
   saveRbacState,
   verifyPin
 } from './lib/rbac.js';
+import {
+  buildGymBackupJson,
+  loadFreezeMeta,
+  parseGymBackupJson,
+  parseVoiceCommand,
+  saveFreezeMeta
+} from './lib/proTools.js';
 import { buildSeedData } from './lib/seedData.js';
 import DashboardView from './components/DashboardView.jsx';
 import MembersView from './components/MembersView.jsx';
@@ -193,6 +202,10 @@ export default function App() {
   const [serverCapabilities, setServerCapabilities] = useState({});
   const [unlockModalOpen, setUnlockModalOpen] = useState(false);
   const [unlockInput, setUnlockInput] = useState('');
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [memberInitialSearch, setMemberInitialSearch] = useState('');
 
   // Color scheme state mapped directly to <meta name="color-scheme">
   const [colorScheme, setColorScheme] = useState(() => {
@@ -663,7 +676,7 @@ export default function App() {
     await saveDoc('attendance', { checkOutAt: new Date().toISOString() }, att.id, `${att.memberName} checked out.`);
   };
 
-  const handleSavePayment = async (payPayload, member, plan, extendMembership) => {
+  const handleSavePayment = async (payPayload, member, plan, extendMembership, opts = {}) => {
     const u = await requireAuth();
     if (!u) return false;
     try {
@@ -672,20 +685,27 @@ export default function App() {
       if (extendMembership && member && plan) {
         const baseDate = member.expiryDate && member.expiryDate > todayISO() ? member.expiryDate : todayISO();
         const nextExp = addDaysISO(baseDate, plan.durationDays || 30);
-        const paidDelta = Math.max(0, Number(payPayload.baseAmount || 0) - Number(payPayload.discount || 0));
+        const total = Math.max(0, Number(payPayload.totalAmount || 0));
+        const collected =
+          opts.paidNow !== undefined
+            ? Math.max(0, Math.min(total, Number(opts.paidNow)))
+            : payPayload.status === 'pending'
+              ? 0
+              : total;
+        const dueDelta = payPayload.status === 'paid' ? 0 : Math.max(0, total - collected);
         batch.update(doc(db, 'members', member.id), {
           planId: plan.id,
           planName: plan.name,
           expiryDate: nextExp,
           feeAmount: Number(plan.price || 0),
-          dueAmount: 0,
-          paidAmount: Math.min(10000000, Number(member.paidAmount || 0) + paidDelta),
+          dueAmount: Math.min(10000000, dueDelta),
+          paidAmount: Math.min(10000000, Number(member.paidAmount || 0) + collected),
           status: 'active',
           updatedAt: new Date().toISOString()
         });
       }
       await batch.commit();
-      toast(`Invoice ${payPayload.invoiceNo} save ho gaya!`, 'ok');
+      toast(`Invoice ${payPayload.invoiceNo} (${payPayload.status}) save ho gaya!`, 'ok');
       return true;
     } catch (err) {
       toast('Payment save nahi ho saka.', 'err');
@@ -693,6 +713,205 @@ export default function App() {
       return false;
     }
   };
+
+  const handleUpdatePaymentStatus = async (payment, nextStatus) => {
+    if (nextStatus === 'refunded' && !rbacCanDelete(activeRole)) {
+      toast('Refund sirf Owner PIN unlock ke baad allowed hai.', 'err');
+      return false;
+    }
+    const label = nextStatus === 'refunded' ? `Invoice ${payment.invoiceNo} REFUND` : `Invoice ${payment.invoiceNo} PAID`;
+    if (!window.confirm(`Kya aap ${label} mark karna chahte hain?`)) return false;
+    const u = await requireAuth();
+    if (!u) return false;
+    try {
+      const updateFields = { status: nextStatus };
+      if (nextStatus === 'paid' && !payment.paidDate) {
+        updateFields.paidDate = todayISO();
+      }
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'payments', payment.id), updateFields);
+      if (nextStatus === 'paid' && payment.memberId) {
+        const mem = activeData.members.find((m) => m.id === payment.memberId);
+        if (mem) {
+          batch.update(doc(db, 'members', mem.id), {
+            dueAmount: 0,
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }
+      await batch.commit();
+      toast(`${label} update ho gaya!`, 'ok');
+      return true;
+    } catch (err) {
+      toast('Invoice status update nahi ho saka.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'payments');
+      return false;
+    }
+  };
+
+  const handleBulkImportMembers = async (rows = []) => {
+    const u = await requireAuth();
+    if (!u || !rows.length) return false;
+    const existingPhones = new Set(activeData.members.map((m) => phoneKey10(m?.phone)).filter(Boolean));
+    let nextNum = Number(String(nextMemberCode(activeData.members)).replace(/\D/g, '')) || 1001;
+    const nowIso = new Date().toISOString();
+    const toWrite = [];
+    for (const r of rows) {
+      const pKey = phoneKey10(r.phone);
+      if (!pKey || existingPhones.has(pKey)) continue;
+      existingPhones.add(pKey);
+      toWrite.push({
+        ...r,
+        ownerId: u.uid,
+        code: `IP-${nextNum++}`,
+        createdAt: nowIso,
+        updatedAt: nowIso
+      });
+    }
+    if (!toWrite.length) {
+      toast('Koi naya unique member import karne ke liye nahi mila.', 'err');
+      return false;
+    }
+    try {
+      for (let i = 0; i < toWrite.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const item of toWrite.slice(i, i + 400)) {
+          batch.set(doc(collection(db, 'members')), item);
+        }
+        await batch.commit();
+      }
+      toast(`${toWrite.length} members successfully import ho gaye!`, 'ok');
+      return true;
+    } catch (err) {
+      toast('CSV import fail ho gaya.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'members');
+      return false;
+    }
+  };
+
+  const handleSmartToggleFreezeMember = async (m) => {
+    const today = todayISO();
+    const meta = loadFreezeMeta();
+    if (m.status !== 'frozen') {
+      const ok = await saveDoc(
+        'members',
+        { status: 'frozen', updatedAt: new Date().toISOString() },
+        m.id,
+        `${m.name} freeze ho gaye.`
+      );
+      if (ok) {
+        meta[m.id] = { frozenOn: today };
+        saveFreezeMeta(meta);
+      }
+      return ok;
+    }
+    const info = meta[m.id];
+    let nextExpiry = m.expiryDate || today;
+    let pausedDays = 0;
+    if (info?.frozenOn && /^\d{4}-\d{2}-\d{2}$/.test(info.frozenOn)) {
+      const diffMs = new Date(`${today}T00:00:00.000Z`).getTime() - new Date(`${info.frozenOn}T00:00:00.000Z`).getTime();
+      pausedDays = Math.max(0, Math.round(diffMs / 86400000));
+      if (pausedDays > 0 && window.confirm(`${m.name} ${pausedDays} din frozen rahe. Kya expiry date +${pausedDays} din extend karein?`)) {
+        nextExpiry = addDaysISO(m.expiryDate && m.expiryDate > today ? m.expiryDate : today, pausedDays);
+      }
+    }
+    const ok = await saveDoc(
+      'members',
+      {
+        status: deriveMemberStatus({ expiryDate: nextExpiry }, today),
+        expiryDate: nextExpiry,
+        updatedAt: new Date().toISOString()
+      },
+      m.id,
+      pausedDays > 0 && nextExpiry !== m.expiryDate
+        ? `${m.name} resume (+${pausedDays}d extended)!`
+        : `${m.name} resume ho gaye!`
+    );
+    if (ok) {
+      delete meta[m.id];
+      saveFreezeMeta(meta);
+    }
+    return ok;
+  };
+
+  const handleExportBackup = () => {
+    const json = buildGymBackupJson({ gym: activeGym, data: activeData });
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ironpulse-backup-${todayISO()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Full gym JSON backup download ho gaya!', 'ok');
+  };
+
+  const handleVerifyBackupFile = (rawText) => {
+    const res = parseGymBackupJson(rawText);
+    if (!res.ok) {
+      toast(res.error, 'err');
+      return;
+    }
+    const totalDocs = Object.values(res.counts).reduce((a, b) => a + b, 0);
+    toast(`Valid Backup (${res.backup.gymName}): ${totalDocs} total records verified!`, 'ok');
+  };
+
+  const handleStartVoiceCommand = () => {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      toast('Voice commands is browser mein supported nahi hain (Chrome / Android use karein).', 'err');
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'en-IN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      setVoiceListening(true);
+      rec.onresult = async (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript || '';
+        const cmd = parseVoiceCommand(transcript);
+        if (cmd.type === 'navigate' && canAccessPage(activeRole, cmd.page)) {
+          navigate(cmd.page);
+          toast(`Voice: "${transcript}" → ${cmd.page}`, 'ok');
+        } else if (cmd.type === 'search_member' && canAccessPage(activeRole, 'members')) {
+          setMemberInitialSearch(cmd.query);
+          navigate('members');
+          toast(`Voice search: "${cmd.query}"`, 'ok');
+        } else if (cmd.type === 'checkin') {
+          const q = cmd.query.toLowerCase();
+          const hit = activeData.members.find(
+            (m) => String(m.code || '').toLowerCase() === q || String(m.name || '').toLowerCase().includes(q)
+          );
+          if (hit) {
+            await handleRecordCheckIn(hit, 'voice');
+            navigate('attendance');
+          } else {
+            toast(`Voice check-in: "${cmd.query}" member nahi mila.`, 'err');
+          }
+        } else {
+          toast(`Samajh nahi aaya: "${transcript}". Boliye: "Open billing", "Search Rahul", ya "Rahul check in".`, 'err');
+        }
+      };
+      rec.onerror = () => setVoiceListening(false);
+      rec.onend = () => setVoiceListening(false);
+      rec.start();
+    } catch {
+      setVoiceListening(false);
+    }
+  };
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdQuery('');
+        setCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const handleSellProduct = async (p, { method = 'upi', memberId = '' } = {}) => {
     const u = await requireAuth();
@@ -1131,6 +1350,28 @@ export default function App() {
             <p className="topbar-sub">{activeNav.sub}</p>
           </div>
           <div className="topbar-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => {
+                setCmdQuery('');
+                setCmdOpen(true);
+              }}
+              aria-label="Quick Command Palette (Ctrl+K)"
+              title="Quick Jump (Ctrl+K)"
+            >
+              <Search size={16} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${voiceListening ? 'btn-primary' : ''}`}
+              onClick={handleStartVoiceCommand}
+              aria-pressed={voiceListening}
+              aria-label="Voice Command Mic"
+              title='Voice Command (e.g. "Open billing", "Search Rahul", "Rahul check in")'
+            >
+              <Mic size={16} aria-hidden="true" />
+            </button>
             {activeRole !== 'owner' ? (
               <button
                 type="button"
@@ -1275,21 +1516,15 @@ export default function App() {
               plans={activeData.plans}
               trainers={activeData.trainers}
               leads={activeData.leads}
+              attendance={activeData.attendance}
               workouts={activeData.workouts}
               diets={activeData.diets}
+              canDelete={rbacCanDelete(activeRole)}
+              initialSearch={memberInitialSearch}
               onSaveMember={(payload, id) => handleSmartSaveMember(payload, id)}
+              onBulkImportMembers={handleBulkImportMembers}
               onDeleteMember={(m) => removeDoc('members', m, m.name)}
-              onToggleFreezeMember={(m) =>
-                saveDoc(
-                  'members',
-                  {
-                    status: m.status === 'frozen' ? deriveMemberStatus({ expiryDate: m.expiryDate }) : 'frozen',
-                    updatedAt: new Date().toISOString()
-                  },
-                  m.id,
-                  m.status === 'frozen' ? `${m.name} resume ho gaye!` : `${m.name} freeze ho gaye.`
-                )
-              }
+              onToggleFreezeMember={handleSmartToggleFreezeMember}
               onSaveLead={(payload, id) => handleSmartUpsertLead(payload, id)}
               onDeleteLead={(l) => removeDoc('leads', l, l.name)}
               onConvertLead={handleConvertLead}
@@ -1318,6 +1553,7 @@ export default function App() {
               canViewFinance={rbacCanViewFinance(activeRole)}
               razorpayConfigured={Boolean(serverCapabilities.razorpayConfigured)}
               onSavePayment={handleSavePayment}
+              onUpdatePaymentStatus={handleUpdatePaymentStatus}
               onSavePlan={(p) => saveDoc('plans', p, null, 'Naya membership plan add ho gaya!')}
               onDeletePlan={(p) => removeDoc('plans', p, p.name)}
               onSaveExpense={(e) => saveDoc('expenses', e, null, 'Kharch save ho gaya!')}
@@ -1409,10 +1645,12 @@ export default function App() {
               plans={activeData.plans}
               members={activeData.members}
               payments={activeData.payments}
+              canDelete={rbacCanDelete(activeRole)}
+              trainerOnly={activeRole === 'trainer'}
               onSaveTrainer={(t, id) => saveDoc('trainers', t, id, id ? 'Trainer update ho gaya!' : 'Trainer add ho gaya!')}
-              onDeleteTrainer={(t) => removeDoc('trainers', t, t.name)}
+              onDeleteTrainer={rbacCanDelete(activeRole) ? (t) => removeDoc('trainers', t, t.name) : null}
               onSaveClass={(c, id) => saveDoc('classes', c, id, id ? 'Class update ho gayi!' : 'Group class schedule ho gayi!')}
-              onDeleteClass={(c) => removeDoc('classes', c, c.name)}
+              onDeleteClass={rbacCanDelete(activeRole) ? (c) => removeDoc('classes', c, c.name) : null}
               onUpdateClassBook={(c, delta) => {
                 if (c.status === 'cancelled') {
                   toast(`${c.name} cancelled hai — booking change nahi ho sakti.`, 'err');
@@ -1422,12 +1660,12 @@ export default function App() {
                 return saveDoc('classes', { bookedCount: next, status: next >= Number(c.capacity || 15) ? 'full' : 'open' }, c.id, delta > 0 ? 'Slot book ho gaya!' : 'Booking cancel hui.');
               }}
               onSaveEquipment={(eq, id) => saveDoc('equipment', eq, id, id ? 'Equipment update ho gaya!' : 'Machine save ho gayi!')}
-              onDeleteEquipment={(eq) => removeDoc('equipment', eq, eq.name)}
+              onDeleteEquipment={rbacCanDelete(activeRole) ? (eq) => removeDoc('equipment', eq, eq.name) : null}
               onUpdateEquipmentCondition={(eq, condition) =>
                 saveDoc('equipment', { condition }, eq.id, `${eq.name} status updated!`)
               }
               onSaveProduct={(p, id) => saveDoc('products', p, id, id ? 'Product update ho gaya!' : 'Product store mein add ho gaya!')}
-              onDeleteProduct={(p) => removeDoc('products', p, p.name)}
+              onDeleteProduct={rbacCanDelete(activeRole) ? (p) => removeDoc('products', p, p.name) : null}
               onSellProduct={handleSellProduct}
             />
           ) : null}
@@ -1446,6 +1684,8 @@ export default function App() {
               serverCapabilities={serverCapabilities}
               onSetOwnerPin={handleSetOwnerPin}
               onSwitchRole={handleSwitchRole}
+              onExportBackup={handleExportBackup}
+              onVerifyBackupFile={handleVerifyBackupFile}
               onSaveGym={async (payload) => {
                 const u = await requireAuth();
                 if (!u) return;
@@ -1533,6 +1773,70 @@ export default function App() {
             <button type="submit" className="btn btn-primary">Unlock Owner</button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        title="Quick Command Palette (Ctrl+K)"
+      >
+        <div className="field">
+          <label htmlFor="cmd-search" className="visually-hidden">Search pages or members</label>
+          <input
+            id="cmd-search"
+            type="search"
+            autoFocus
+            placeholder="Page ya member naam type karein... (e.g. Billing, Rahul, QR)"
+            value={cmdQuery}
+            onChange={(e) => setCmdQuery(e.target.value)}
+          />
+        </div>
+        <div className="cmd-list" role="listbox" aria-label="Quick commands">
+          {FLAT_NAV.filter(
+            (item) =>
+              canAccessPage(activeRole, item.id) &&
+              (!cmdQuery.trim() ||
+                item.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()) ||
+                item.sub.toLowerCase().includes(cmdQuery.trim().toLowerCase()))
+          ).map((item) => (
+            <button
+              key={`nav-${item.id}`}
+              type="button"
+              className="cmd-item"
+              onClick={() => {
+                navigate(item.id);
+                setCmdOpen(false);
+              }}
+            >
+              <span><strong>{item.label}</strong><br /><span className="field-hint">{item.sub}</span></span>
+              <span className="badge badge-info">Page</span>
+            </button>
+          ))}
+          {cmdQuery.trim().length >= 2 && canAccessPage(activeRole, 'members')
+            ? activeData.members
+                .filter(
+                  (m) =>
+                    String(m.name || '').toLowerCase().includes(cmdQuery.trim().toLowerCase()) ||
+                    String(m.code || '').toLowerCase().includes(cmdQuery.trim().toLowerCase())
+                )
+                .slice(0, 5)
+                .map((m) => (
+                  <button
+                    key={`mem-${m.id}`}
+                    type="button"
+                    className="cmd-item"
+                    onClick={() => {
+                      setMemberInitialSearch(m.name);
+                      navigate('members');
+                      setCmdOpen(false);
+                    }}
+                  >
+                    <span><strong>{m.name}</strong> ({m.code})</span>
+                    <span className="badge badge-ok">Member</span>
+                  </button>
+                ))
+            : null}
+        </div>
       </Modal>
 
       <div className="toast-region" aria-live="polite" aria-atomic="true">

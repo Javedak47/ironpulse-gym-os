@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Edit2,
   ExternalLink,
+  KeyRound,
   MessageCircle,
   PauseCircle,
   PlayCircle,
@@ -11,6 +13,7 @@ import {
   QrCode,
   Search,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus
 } from 'lucide-react';
@@ -25,6 +28,12 @@ import {
   nextMemberCode,
   todayISO
 } from '../lib/automation.js';
+import {
+  SAMPLE_MEMBER_CSV,
+  computeLockerGrid,
+  parseMembersCsv,
+  predictChurnRisk
+} from '../lib/proTools.js';
 import Modal from './Modal.jsx';
 import QrCodeImg from './QrCode.jsx';
 
@@ -70,9 +79,13 @@ export default function MembersView({
   plans,
   trainers,
   leads,
+  attendance = [],
   workouts = [],
   diets = [],
+  canDelete = true,
+  initialSearch = '',
   onSaveMember,
+  onBulkImportMembers,
   onDeleteMember,
   onToggleFreezeMember,
   onSaveLead,
@@ -81,7 +94,7 @@ export default function MembersView({
   onOpenPortal
 }) {
   const [subTab, setSubTab] = useState('members');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch);
   const [filter, setFilter] = useState('all');
   const [memberModalOpen, setMemberModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
@@ -90,12 +103,33 @@ export default function MembersView({
   const [leadModalOpen, setLeadModalOpen] = useState(false);
   const [editingLead, setEditingLead] = useState(null);
   const [leadForm, setLeadForm] = useState(EMPTY_LEAD);
+  const [importOpen, setImportOpen] = useState(false);
+  const [csvInput, setCsvInput] = useState('');
+  const [importing, setImporting] = useState(false);
+
+  useEffect(() => {
+    if (initialSearch) {
+      setSearch(initialSearch);
+      setSubTab('members');
+    }
+  }, [initialSearch]);
 
   const today = todayISO();
 
+  const lockerGrid = useMemo(() => computeLockerGrid({ members, totalLockers: 36, today }), [members, today]);
+  const importPreview = useMemo(
+    () => (csvInput.trim() ? parseMembersCsv(csvInput, { existingMembers: members, plans, today }) : null),
+    [csvInput, members, plans, today]
+  );
+
   const enrichedMembers = useMemo(
-    () => members.map((m) => ({ ...m, computedStatus: deriveMemberStatus(m, today) })),
-    [members, today]
+    () =>
+      members.map((m) => ({
+        ...m,
+        computedStatus: deriveMemberStatus(m, today),
+        churnRisk: predictChurnRisk(m, attendance, today)
+      })),
+    [members, attendance, today]
   );
 
   const filteredMembers = useMemo(() => {
@@ -242,34 +276,59 @@ export default function MembersView({
             >
               Trial Leads &amp; CRM ({leads.length})
             </button>
+            <button
+              type="button"
+              role="tab"
+              className="tab-btn"
+              aria-selected={subTab === 'lockers'}
+              onClick={() => setSubTab('lockers')}
+            >
+              <KeyRound size={14} style={{ display: 'inline', verticalAlign: 'middle', marginInlineEnd: 4 }} aria-hidden="true" />
+              Lockers ({lockerGrid.occupiedCount}/36)
+            </button>
           </div>
 
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() =>
-                exportToCsv(
-                  subTab === 'members' ? 'ironpulse-members.csv' : 'ironpulse-leads.csv',
-                  subTab === 'members' ? filteredMembers : filteredLeads
-                )
-              }
-            >
-              <Download size={14} aria-hidden="true" /> Export CSV
-            </button>
+            {subTab === 'members' && onBulkImportMembers ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setCsvInput('');
+                  setImportOpen(true);
+                }}
+              >
+                <Upload size={14} aria-hidden="true" /> Import CSV
+              </button>
+            ) : null}
+            {subTab !== 'lockers' ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() =>
+                  exportToCsv(
+                    subTab === 'members' ? 'ironpulse-members.csv' : 'ironpulse-leads.csv',
+                    subTab === 'members' ? filteredMembers : filteredLeads
+                  )
+                }
+              >
+                <Download size={14} aria-hidden="true" /> Export CSV
+              </button>
+            ) : null}
             {subTab === 'members' ? (
               <button type="button" className="btn btn-primary btn-sm" onClick={openAddMember}>
                 <UserPlus size={15} aria-hidden="true" /> Naya Member Jodein
               </button>
-            ) : (
+            ) : subTab === 'leads' ? (
               <button type="button" className="btn btn-primary btn-sm" onClick={openAddLead}>
                 <Plus size={15} aria-hidden="true" /> Nayi Inquiry
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </div>
 
+      {subTab !== 'lockers' ? (
       <div className="toolbar">
         <div className="search-box">
           <Search size={16} aria-hidden="true" />
@@ -304,8 +363,54 @@ export default function MembersView({
           </div>
         ) : null}
       </div>
+      ) : null}
 
-      {subTab === 'members' ? (
+      {subTab === 'lockers' ? (
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Smart Locker Map (L-01 se L-36)</h2>
+              <p className="panel-sub">
+                Free: <strong>{lockerGrid.freeCount}</strong> • Occupied: <strong>{lockerGrid.occupiedCount}</strong>
+                {lockerGrid.conflicts.length ? (
+                  <> • <span className="text-danger"><strong>{lockerGrid.conflicts.length} Duplicate Conflict!</strong></span></>
+                ) : null}
+              </p>
+            </div>
+          </div>
+          {lockerGrid.conflicts.length ? (
+            <div className="auth-banner" role="alert" style={{ marginBlockEnd: 14 }}>
+              <span>
+                <AlertTriangle size={15} style={{ display: 'inline', verticalAlign: 'middle', marginInlineEnd: 6 }} aria-hidden="true" />
+                Duplicate locker assigned: {lockerGrid.conflicts.map((c) => `${c.code} (${c.occupants.map((o) => o.name).join(', ')})`).join(' | ')}
+              </span>
+            </div>
+          ) : null}
+          <div className="locker-grid">
+            {lockerGrid.slots.map((slot) => {
+              const first = slot.occupants[0];
+              return (
+                <button
+                  key={slot.code}
+                  type="button"
+                  className={`locker-tile state-${slot.state}`}
+                  onClick={() => {
+                    if (first) openEditMember(first);
+                    else {
+                      openAddMember();
+                      setMemberForm((prev) => ({ ...prev, locker: slot.code }));
+                    }
+                  }}
+                  title={first ? `${slot.code}: ${slot.occupants.map((o) => o.name).join(', ')} (click to edit)` : `${slot.code} Free — click to assign`}
+                >
+                  <strong>{slot.code}</strong>
+                  <span>{slot.occupants.length > 1 ? `${slot.occupants.length} Conflict` : first ? first.name.split(' ')[0] : 'Free'}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : subTab === 'members' ? (
         <div tabIndex={0} role="region" aria-label="Gym members table" className="table-wrapper">
           <table className="data-table">
             <thead>
@@ -338,7 +443,20 @@ export default function MembersView({
                     <td data-label="Due" className={`tabular ${Number(m.dueAmount) > 0 ? 'text-danger' : 'text-ok'}`}>
                       <strong>{Number(m.dueAmount) > 0 ? formatINR(m.dueAmount) : 'Clear'}</strong>
                     </td>
-                    <td data-label="Status"><span className={`badge ${cls}`}>{label}</span></td>
+                    <td data-label="Status">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                        <span className={`badge ${cls}`}>{label}</span>
+                        {m.churnRisk?.score >= 45 ? (
+                          <span
+                            className={`badge ${m.churnRisk.level === 'critical' ? 'badge-danger' : 'badge-warn'}`}
+                            title={m.churnRisk.reasons.join(' • ')}
+                            style={{ fontSize: '0.68rem' }}
+                          >
+                            Risk {m.churnRisk.score}
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
                     <td data-label="Actions">
                       <div className="row-actions">
                         <button type="button" className="icon-btn" onClick={() => setIdCardMember(m)} aria-label={`${m.name} QR ID Card`} title="QR ID Card">
@@ -360,9 +478,11 @@ export default function MembersView({
                         <button type="button" className="icon-btn" onClick={() => openEditMember(m)} aria-label={`${m.name} edit karein`}>
                           <Edit2 size={15} aria-hidden="true" />
                         </button>
-                        <button type="button" className="icon-btn" onClick={() => onDeleteMember(m)} aria-label={`${m.name} delete karein`} style={{ color: 'var(--danger)' }}>
-                          <Trash2 size={15} aria-hidden="true" />
-                        </button>
+                        {canDelete ? (
+                          <button type="button" className="icon-btn" onClick={() => onDeleteMember(m)} aria-label={`${m.name} delete karein`} style={{ color: 'var(--danger)' }}>
+                            <Trash2 size={15} aria-hidden="true" />
+                          </button>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -429,9 +549,11 @@ export default function MembersView({
                       <button type="button" className="icon-btn" onClick={() => openEditLead(l)} aria-label="Edit lead">
                         <Edit2 size={15} aria-hidden="true" />
                       </button>
-                      <button type="button" className="icon-btn" onClick={() => onDeleteLead(l)} aria-label="Delete lead" style={{ color: 'var(--danger)' }}>
-                        <Trash2 size={15} aria-hidden="true" />
-                      </button>
+                      {canDelete ? (
+                        <button type="button" className="icon-btn" onClick={() => onDeleteLead(l)} aria-label="Delete lead" style={{ color: 'var(--danger)' }}>
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -682,6 +804,98 @@ export default function MembersView({
             <button type="submit" className="btn btn-primary">Lead Save Karein</button>
           </div>
         </form>
+      </Modal>
+
+      <Modal open={importOpen} onClose={() => setImportOpen(false)} title="Bulk Member CSV Import (Duplicate Shield)" wide>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <p className="field-hint" style={{ margin: 0 }}>
+            Excel/Google Sheets se exported CSV upload karein ya paste karein. Required columns: <strong>name</strong>, <strong>phone</strong>. Duplicate phone numbers automatically skip ho jayenge.
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+              <Upload size={14} aria-hidden="true" /> Choose .csv File
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    const text = await file.text();
+                    setCsvInput(text);
+                  }
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const blob = new Blob([SAMPLE_MEMBER_CSV], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'ironpulse-sample-members.csv';
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+            >
+              <Download size={14} aria-hidden="true" /> Sample CSV
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setCsvInput(SAMPLE_MEMBER_CSV)}>
+              Load Example
+            </button>
+          </div>
+          <div className="field">
+            <label htmlFor="csv-paste">CSV Content</label>
+            <textarea
+              id="csv-paste"
+              rows={5}
+              placeholder={SAMPLE_MEMBER_CSV}
+              value={csvInput}
+              onChange={(e) => setCsvInput(e.target.value)}
+              style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '0.8rem' }}
+            />
+          </div>
+          {importPreview?.error ? (
+            <div className="auth-banner" role="alert">{importPreview.error}</div>
+          ) : importPreview ? (
+            <div className="panel" style={{ background: 'var(--surface-2)', padding: 12 }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: '0.85rem' }}>
+                <span className="badge badge-ok">Ready: {importPreview.valid.length}</span>
+                <span className="badge badge-warn">Duplicates Skipped: {importPreview.skippedDuplicates.length}</span>
+                <span className="badge badge-danger">Invalid: {importPreview.invalidRows.length}</span>
+              </div>
+              {importPreview.skippedDuplicates.length ? (
+                <p className="field-hint" style={{ marginBlockStart: 6, marginBlockEnd: 0 }}>
+                  Skipped: {importPreview.skippedDuplicates.slice(0, 5).map((d) => `${d.name} (${d.phone})`).join(', ')}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="btn" onClick={() => setImportOpen(false)}>Cancel</button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={importing || !importPreview?.valid?.length}
+              onClick={async () => {
+                setImporting(true);
+                try {
+                  const ok = await onBulkImportMembers?.(importPreview.valid);
+                  if (ok) {
+                    setImportOpen(false);
+                    setCsvInput('');
+                  }
+                } finally {
+                  setImporting(false);
+                }
+              }}
+            >
+              {importing ? 'Importing...' : `Import ${importPreview?.valid?.length || 0} Members`}
+            </button>
+          </div>
+        </div>
       </Modal>
     </>
   );

@@ -1,19 +1,24 @@
 import { useMemo } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   Download,
+  FileSpreadsheet,
   IndianRupee,
+  MessageCircle,
   Printer,
   TrendingUp,
   Users
 } from 'lucide-react';
 import {
+  buildWhatsAppUrl,
   calculateTrainerPayout,
   deriveMemberStatus,
   exportToCsv,
   formatINR,
   todayISO
 } from '../lib/automation.js';
+import { buildGstr1Summary, predictChurnRisk } from '../lib/proTools.js';
 
 function monthKey(dateStr) {
   return String(dateStr || '').slice(0, 7);
@@ -123,6 +128,18 @@ export default function ReportsView({
     return { revenue, expense, gst, payroll, profit: revenue - expense };
   }, [payments, expenses, trainerPayouts]);
 
+  const gstr1 = useMemo(() => buildGstr1Summary(payments), [payments]);
+
+  const churnRadar = useMemo(
+    () =>
+      members
+        .map((m) => ({ member: m, risk: predictChurnRisk(m, attendance, today) }))
+        .filter((row) => row.risk.score >= 25)
+        .sort((a, b) => b.risk.score - a.risk.score)
+        .slice(0, 10),
+    [members, attendance, today]
+  );
+
   const exportExecutiveCsv = () => {
     exportToCsv(
       'ironpulse-monthly-report.csv',
@@ -131,6 +148,21 @@ export default function ReportsView({
         Revenue_INR: m.revenue,
         Expenses_INR: m.expenses,
         Profit_INR: m.profit
+      }))
+    );
+  };
+
+  const exportGstr1Csv = () => {
+    exportToCsv(
+      'ironpulse-gstr1-ca-summary.csv',
+      gstr1.monthly.map((r) => ({
+        Month: r.period,
+        Invoices: r.invoices,
+        Taxable_Value_INR: r.taxable,
+        CGST_INR: r.cgst,
+        SGST_INR: r.sgst,
+        Total_GST_INR: r.gst,
+        Grand_Total_INR: r.total
       }))
     );
   };
@@ -144,15 +176,18 @@ export default function ReportsView({
           </div>
           <div>
             <h2 className="panel-title">Executive Reports &amp; Analytics</h2>
-            <p className="panel-sub">{gym?.name || 'IronPulse'} — Monthly P&amp;L, retention rate, payment modes aur lead conversion</p>
+            <p className="panel-sub">{gym?.name || 'IronPulse'} — Monthly P&amp;L, GSTR-1 CA tax summary aur AI churn risk radar</p>
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-sm" onClick={exportGstr1Csv}>
+            <FileSpreadsheet size={14} aria-hidden="true" /> GSTR-1 CA CSV
+          </button>
           <button type="button" className="btn btn-sm" onClick={exportExecutiveCsv}>
-            <Download size={14} aria-hidden="true" /> Export Monthly CSV
+            <Download size={14} aria-hidden="true" /> Monthly CSV
           </button>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => window.print()}>
-            <Printer size={14} aria-hidden="true" /> Print Executive PDF
+            <Printer size={14} aria-hidden="true" /> Print PDF
           </button>
         </div>
       </div>
@@ -285,6 +320,106 @@ export default function ReportsView({
                     <td data-label="Total Payout" className="tabular text-ok"><strong>{formatINR(total)}</strong></td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <FileSpreadsheet size={17} color="var(--info)" aria-hidden="true" /> GSTR-1 / CA Quarterly Tax Summary
+              </h2>
+              <p className="panel-sub">
+                Refunded excluded ({gstr1.totals.refundedCount}) • Total GST: {formatINR(gstr1.totals.gst)}
+              </p>
+            </div>
+          </div>
+          <div tabIndex={0} role="region" aria-label="GSTR-1 quarterly summary" className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Quarter</th>
+                  <th scope="col">Bills</th>
+                  <th scope="col">Taxable</th>
+                  <th scope="col">CGST + SGST</th>
+                  <th scope="col">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {gstr1.quarterly.map((q) => (
+                  <tr key={q.period}>
+                    <th scope="row">{q.period}</th>
+                    <td data-label="Bills" className="tabular">{q.invoices}</td>
+                    <td data-label="Taxable" className="tabular">{formatINR(q.taxable)}</td>
+                    <td data-label="CGST + SGST" className="tabular">{formatINR(q.cgst)} + {formatINR(q.sgst)}</td>
+                    <td data-label="Total" className="tabular"><strong>{formatINR(q.total)}</strong></td>
+                  </tr>
+                ))}
+                {!gstr1.quarterly.length ? (
+                  <tr>
+                    <td colSpan={5} className="empty-state">Abhi koi GST invoice data nahi hai.</td>
+                  </tr>
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="panel">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <AlertTriangle size={17} color="var(--danger)" aria-hidden="true" /> AI Churn Risk Radar
+              </h2>
+              <p className="panel-sub">Absent days, expiry, due &amp; 14d visits se drop-out prediction</p>
+            </div>
+          </div>
+          <div tabIndex={0} role="region" aria-label="Churn risk radar" className="table-wrapper">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Member</th>
+                  <th scope="col">Risk Score</th>
+                  <th scope="col">Reasons</th>
+                  <th scope="col">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {churnRadar.map(({ member: m, risk }) => (
+                  <tr key={m.id}>
+                    <th scope="row">
+                      <div>{m.name}</div>
+                      <span className="field-hint">{m.code}</span>
+                    </th>
+                    <td data-label="Risk Score" className="tabular">
+                      <span className={`badge ${risk.level === 'critical' ? 'badge-danger' : risk.level === 'high' ? 'badge-warn' : 'badge-info'}`}>
+                        {risk.score}/100 ({risk.level})
+                      </span>
+                    </td>
+                    <td data-label="Reasons" style={{ fontSize: '0.8rem' }}>{risk.reasons.join(' • ')}</td>
+                    <td data-label="Action">
+                      {m.phone ? (
+                        <a
+                          className="btn btn-whatsapp btn-sm"
+                          href={buildWhatsAppUrl(m.phone, `Namaste ${m.name} ji! ${gym?.name || 'IronPulse'} team aapko miss kar rahi hai. ${risk.action} — is hafte gym zaroor aayein!`)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <MessageCircle size={13} aria-hidden="true" /> Win-Back
+                        </a>
+                      ) : '—'}
+                    </td>
+                  </tr>
+                ))}
+                {!churnRadar.length ? (
+                  <tr>
+                    <td colSpan={4} className="empty-state">Sabhi members healthy &amp; regular hain!</td>
+                  </tr>
+                ) : null}
               </tbody>
             </table>
           </div>

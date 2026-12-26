@@ -33,9 +33,11 @@ export default function OperationsView({
   onUpdateEquipmentCondition,
   onSaveProduct,
   onDeleteProduct,
-  onSellProduct
+  onSellProduct,
+  canDelete = true,
+  trainerOnly = false
 }) {
-  const [subTab, setSubTab] = useState('trainers');
+  const [subTab, setSubTab] = useState(trainerOnly ? 'classes' : 'trainers');
   const [modalType, setModalType] = useState('');
   const [editingItem, setEditingItem] = useState(null);
   const [saleMethod, setSaleMethod] = useState('upi');
@@ -188,27 +190,35 @@ export default function OperationsView({
       <div className="panel" style={{ paddingBlock: 10 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <div className="tablist" role="tablist" aria-label="Gym operations">
-            <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'trainers'} onClick={() => setSubTab('trainers')}>
-              Trainers &amp; Staff ({trainers.length})
-            </button>
+            {!trainerOnly ? (
+              <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'trainers'} onClick={() => setSubTab('trainers')}>
+                Trainers &amp; Staff ({trainers.length})
+              </button>
+            ) : null}
             <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'classes'} onClick={() => setSubTab('classes')}>
               Group Classes ({classes.length})
             </button>
-            <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'equipment'} onClick={() => setSubTab('equipment')}>
-              Equipment ({equipment.length})
-            </button>
-            <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'pos'} onClick={() => setSubTab('pos')}>
-              Supplement POS ({products.length})
-            </button>
+            {!trainerOnly ? (
+              <>
+                <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'equipment'} onClick={() => setSubTab('equipment')}>
+                  Equipment ({equipment.length})
+                </button>
+                <button type="button" role="tab" className="tab-btn" aria-selected={subTab === 'pos'} onClick={() => setSubTab('pos')}>
+                  Supplement POS ({products.length})
+                </button>
+              </>
+            ) : null}
           </div>
-          <button type="button" className="btn btn-primary btn-sm" onClick={openNew}>
-            <Plus size={14} aria-hidden="true" />
-            {subTab === 'trainers' ? 'Trainer Jodein' : subTab === 'classes' ? 'Nayi Class' : subTab === 'equipment' ? 'Machine Add' : 'Product Add'}
-          </button>
+          {!trainerOnly || subTab === 'classes' ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={openNew}>
+              <Plus size={14} aria-hidden="true" />
+              {subTab === 'trainers' ? 'Trainer Jodein' : subTab === 'classes' ? 'Nayi Class' : subTab === 'equipment' ? 'Machine Add' : 'Product Add'}
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {subTab === 'trainers' ? (
+      {subTab === 'trainers' && !trainerOnly ? (
         <div className="grid-2">
           {trainers.map((t) => {
             const payout = calculateTrainerPayout(t, { plans, members, payments });
@@ -226,9 +236,11 @@ export default function OperationsView({
                     <button type="button" className="icon-btn" onClick={() => openEditTrainer(t)} aria-label={`${t.name} edit karein`}>
                       <Edit2 size={14} aria-hidden="true" />
                     </button>
-                    <button type="button" className="icon-btn" onClick={() => onDeleteTrainer(t)} aria-label={`Delete ${t.name}`} style={{ color: 'var(--danger)' }}>
-                      <Trash2 size={14} aria-hidden="true" />
-                    </button>
+                    {canDelete && onDeleteTrainer ? (
+                      <button type="button" className="icon-btn" onClick={() => onDeleteTrainer(t)} aria-label={`Delete ${t.name}`} style={{ color: 'var(--danger)' }}>
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    ) : null}
                   </div>
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, padding: 10, borderRadius: 8, background: 'var(--surface-2)', fontSize: '0.82rem' }}>

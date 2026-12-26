@@ -15,6 +15,8 @@ export default function SettingsView({
   serverCapabilities = {},
   onSetOwnerPin,
   onSwitchRole,
+  onExportBackup,
+  onVerifyBackupFile,
   onSaveGym,
   onLoadDemoData,
   onSignIn,
@@ -273,6 +275,38 @@ export default function SettingsView({
                 </span>
               </div>
             ))}
+          </div>
+        </div>
+
+        <div className="panel">
+          <h2 className="panel-title" style={{ marginBlockEnd: 6, display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Database size={17} color="var(--brand)" aria-hidden="true" />
+            Full Gym Backup (JSON)
+          </h2>
+          <p className="field-hint" style={{ marginBlockEnd: 10 }}>
+            Members, plans, payments, leads, workouts, diets aur rules ka complete encrypted-ready JSON backup download karein ya verify karein.
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {onExportBackup ? (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onExportBackup}>
+                <Download size={14} aria-hidden="true" /> Download Full Backup
+              </button>
+            ) : null}
+            <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+              Verify Backup File
+              <input
+                type="file"
+                accept=".json,application/json"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file && onVerifyBackupFile) {
+                    const text = await file.text();
+                    onVerifyBackupFile(text);
+                  }
+                }}
+              />
+            </label>
           </div>
         </div>
 

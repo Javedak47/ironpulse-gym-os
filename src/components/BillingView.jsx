@@ -35,6 +35,7 @@ export default function BillingView({
   canViewFinance = true,
   razorpayConfigured = false,
   onSavePayment,
+  onUpdatePaymentStatus,
   onSavePlan,
   onDeletePlan,
   onSaveExpense,
@@ -107,6 +108,8 @@ export default function BillingView({
     discount: 0,
     gstRate: gym?.gstEnabled ? gym?.gstRate ?? 18 : 0,
     method: 'upi',
+    status: 'paid',
+    paidNow: '',
     reference: '',
     paidDate: todayISO(),
     extendMembership: true,
@@ -155,6 +158,8 @@ export default function BillingView({
       discount: 0,
       gstRate: gym?.gstEnabled ? gym?.gstRate ?? 18 : 0,
       method: 'upi',
+      status: 'paid',
+      paidNow: '',
       reference: '',
       paidDate: todayISO(),
       extendMembership: true,
@@ -169,6 +174,13 @@ export default function BillingView({
     const plan = plans.find((p) => p.id === payForm.planId);
     if (!member || !plan) return;
     const invoiceNo = nextInvoiceNo(payments);
+    const safeStatus = ['paid', 'partial', 'pending'].includes(payForm.status) ? payForm.status : 'paid';
+    const collected =
+      safeStatus === 'paid'
+        ? previewTotal
+        : safeStatus === 'pending'
+          ? 0
+          : Math.max(0, Math.min(previewTotal, Number(payForm.paidNow || 0)));
     const payload = {
       invoiceNo,
       memberId: member.id,
@@ -182,13 +194,13 @@ export default function BillingView({
       gstAmount: previewGst,
       totalAmount: previewTotal,
       method: payForm.method,
-      status: 'paid',
-      paidDate: payForm.paidDate,
+      status: safeStatus,
+      paidDate: safeStatus === 'pending' ? '' : payForm.paidDate,
       reference: payForm.reference || `${payForm.method.toUpperCase()}-${invoiceNo}`,
-      notes: payForm.notes || 'Membership renewal',
+      notes: (payForm.notes || (safeStatus === 'partial' ? `Partial collected ₹${collected}` : safeStatus === 'pending' ? 'Balance pending' : 'Membership renewal')).slice(0, 300),
       createdAt: new Date().toISOString()
     };
-    const ok = await onSavePayment(payload, member, plan, payForm.extendMembership);
+    const ok = await onSavePayment(payload, member, plan, payForm.extendMembership, { paidNow: collected });
     if (ok) {
       setPayModalOpen(false);
       setInvoicePay(payload);
@@ -321,8 +333,15 @@ export default function BillingView({
                   <th scope="row" className="tabular">{p.invoiceNo}</th>
                   <td data-label="Member">{p.memberName}</td>
                   <td data-label="Plan">{p.planName}</td>
-                  <td data-label="Date" className="tabular">{formatDateShort(p.paidDate)}</td>
-                  <td data-label="Method"><span className="badge badge-info">{String(p.method || 'upi').toUpperCase()}</span></td>
+                  <td data-label="Date" className="tabular">{p.paidDate ? formatDateShort(p.paidDate) : 'Pending'}</td>
+                  <td data-label="Method">
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      <span className="badge badge-info">{String(p.method || 'upi').toUpperCase()}</span>
+                      <span className={`badge ${p.status === 'paid' ? 'badge-ok' : p.status === 'refunded' ? 'badge-danger' : 'badge-warn'}`}>
+                        {p.status || 'paid'}
+                      </span>
+                    </div>
+                  </td>
                   <td data-label="Total" className="tabular">
                     <strong>{formatINR(p.totalAmount)}</strong>
                     <div className="field-hint">GST {p.gstRate || 0}%: {formatINR(p.gstAmount || 0)}</div>
@@ -330,11 +349,30 @@ export default function BillingView({
                   <td data-label="Receipt">
                     <div className="row-actions">
                       <button type="button" className="btn btn-sm" onClick={() => setInvoicePay(p)}>
-                        <Printer size={14} aria-hidden="true" /> GST Bill
+                        <Printer size={14} aria-hidden="true" /> Bill
                       </button>
+                      {(p.status === 'pending' || p.status === 'partial') && onUpdatePaymentStatus ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => onUpdatePaymentStatus(p, 'paid')}
+                        >
+                          Mark Paid
+                        </button>
+                      ) : null}
+                      {canDelete && (p.status === 'paid' || p.status === 'partial') && onUpdatePaymentStatus ? (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ color: 'var(--danger)' }}
+                          onClick={() => onUpdatePaymentStatus(p, 'refunded')}
+                        >
+                          Refund
+                        </button>
+                      ) : null}
                       <a
                         className="icon-btn"
-                        href={buildWhatsAppUrl(p.memberPhone, `Namaste ${p.memberName} ji! ${gym?.name || 'IronPulse'} receipt ${p.invoiceNo}: ${p.planName} ke liye ${formatINR(p.totalAmount)} receive ho gaye. Dhanyawad!`)}
+                        href={buildWhatsAppUrl(p.memberPhone, `Namaste ${p.memberName} ji! ${gym?.name || 'IronPulse'} receipt ${p.invoiceNo}: ${p.planName} ke liye ${formatINR(p.totalAmount)} (${p.status || 'paid'}). Dhanyawad!`)}
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label="WhatsApp receipt"
@@ -437,12 +475,35 @@ export default function BillingView({
             <div className="field">
               <label htmlFor="pay-method">Payment Method</label>
               <select id="pay-method" value={payForm.method} onChange={(e) => setPayForm({ ...payForm, method: e.target.value })}>
-                <option value="upi">UPI (GPay / PhonePe)</option>
+                <option value="upi">UPI (All Apps)</option>
                 <option value="cash">Cash</option>
                 <option value="card">Card / POS</option>
                 <option value="bank">Bank Transfer</option>
               </select>
             </div>
+            <div className="field">
+              <label htmlFor="pay-status">Payment Status</label>
+              <select id="pay-status" value={payForm.status} onChange={(e) => setPayForm({ ...payForm, status: e.target.value })}>
+                <option value="paid">Full Paid</option>
+                <option value="partial">Partial Advance (Balance Due)</option>
+                <option value="pending">Pending / Credit</option>
+              </select>
+            </div>
+            {payForm.status === 'partial' ? (
+              <div className="field">
+                <label htmlFor="pay-now">Collected Now (₹)</label>
+                <input
+                  id="pay-now"
+                  type="number"
+                  min="1"
+                  max={previewTotal}
+                  required
+                  placeholder={`Max ${previewTotal}`}
+                  value={payForm.paidNow}
+                  onChange={(e) => setPayForm({ ...payForm, paidNow: e.target.value })}
+                />
+              </div>
+            ) : null}
             <div className="field">
               <label htmlFor="pay-disc">Discount (₹)</label>
               <input id="pay-disc" type="number" min="0" max={previewBase} value={payForm.discount} onChange={(e) => setPayForm({ ...payForm, discount: e.target.value })} />

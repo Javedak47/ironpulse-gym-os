@@ -7,9 +7,12 @@ import {
   Download,
   Flame,
   LogOut,
+  Nfc,
   QrCode,
   ShieldAlert,
-  UserCheck
+  UserCheck,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import {
   deriveMemberStatus,
@@ -37,6 +40,19 @@ function playBeep(ok) {
   }
 }
 
+function speakGreeting(text, enabled) {
+  if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'en-IN';
+    utter.rate = 1.05;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // Ignore speech synthesis errors
+  }
+}
+
 export default function AttendanceView({
   members,
   attendance,
@@ -49,6 +65,9 @@ export default function AttendanceView({
   const [dateFilter, setDateFilter] = useState(todayISO());
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState('');
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [nfcActive, setNfcActive] = useState(false);
+  const [nfcNote, setNfcNote] = useState('');
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
@@ -62,6 +81,44 @@ export default function AttendanceView({
   }, [members]);
 
   const today = todayISO();
+  const insideNowCount = useMemo(
+    () => attendance.filter((a) => a.dateKey === today && a.gateResult === 'allowed' && !a.checkOutAt).length,
+    [attendance, today]
+  );
+  const capacityMax = 40;
+  const capacityPct = Math.min(100, Math.round((insideNowCount / capacityMax) * 100));
+
+  const startNfc = async () => {
+    setNfcNote('');
+    if (!('NDEFReader' in window)) {
+      setNfcNote('Web NFC sirf Android Chrome par supported hai (NFC card/sticker tap ke liye).');
+      return;
+    }
+    try {
+      const reader = new window.NDEFReader();
+      await reader.scan();
+      setNfcActive(true);
+      setNfcNote('NFC Scanner LIVE — Member ka NFC card/tag phone ke peeche tap karein.');
+      reader.addEventListener('reading', ({ message, serialNumber }) => {
+        let code = '';
+        for (const rec of message?.records || []) {
+          if (rec.recordType === 'text') {
+            try {
+              const dec = new TextDecoder(rec.encoding || 'utf-8');
+              code = dec.decode(rec.data).trim();
+              if (code) break;
+            } catch {
+              // ignore decode issue
+            }
+          }
+        }
+        processQrCode(code || serialNumber || '', 'nfc');
+      });
+    } catch (err) {
+      setNfcActive(false);
+      setNfcNote(err?.message || 'NFC permission denied ya disabled hai.');
+    }
+  };
 
   const processQrCode = async (rawValue, method = 'qr') => {
     const raw = String(rawValue || '').trim();
@@ -82,6 +139,7 @@ export default function AttendanceView({
     });
     if (!match) {
       playBeep(false);
+      speakGreeting('Member not found', voiceEnabled);
       setLastResult({
         ok: false,
         duplicate: false,
@@ -95,6 +153,16 @@ export default function AttendanceView({
       const isAllowed = res.gateResult === 'allowed';
       const isDup = Boolean(res.duplicate);
       playBeep(isAllowed && !isDup);
+      speakGreeting(
+        isDup
+          ? `${match.name} already checked in`
+          : isAllowed
+            ? `Welcome ${match.name}`
+            : res.gateResult === 'blocked_frozen'
+              ? `Access blocked. ${match.name} plan is frozen`
+              : `Access blocked. ${match.name} membership expired`,
+        voiceEnabled
+      );
       setLastResult({
         ok: isAllowed && !isDup,
         duplicate: isDup,
@@ -223,10 +291,38 @@ export default function AttendanceView({
         <div className="panel">
           <div className="panel-header">
             <div>
-              <h2 className="panel-title">Smart QR / Camera Check-In Kiosk</h2>
-              <p className="panel-sub">Phone/webcam se QR scan karein ya ID type karein — expired plans auto-block!</p>
+              <h2 className="panel-title">Smart QR / NFC / Voice Check-In Kiosk</h2>
+              <p className="panel-sub">Camera QR, Android NFC card tap ya ID type — expired plans auto-block!</p>
             </div>
-            <QrCode size={22} color="var(--brand)" aria-hidden="true" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setVoiceEnabled((v) => !v)}
+                aria-pressed={voiceEnabled}
+                aria-label={voiceEnabled ? 'Voice greeting band karein' : 'Voice greeting chalu karein'}
+                title={voiceEnabled ? 'Voice Greeting ON' : 'Voice Greeting OFF'}
+              >
+                {voiceEnabled ? <Volume2 size={16} color="var(--brand)" aria-hidden="true" /> : <VolumeX size={16} aria-hidden="true" />}
+              </button>
+              <QrCode size={22} color="var(--brand)" aria-hidden="true" />
+            </div>
+          </div>
+
+          <div className="capacity-gauge" style={{ marginBlockEnd: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBlockEnd: 4 }}>
+              <span><strong>Live Floor Occupancy:</strong> {insideNowCount} / {capacityMax} inside</span>
+              <span className="tabular">{capacityPct}%</span>
+            </div>
+            <div className="capacity-track">
+              <div
+                className="capacity-fill"
+                style={{
+                  inlineSize: `${capacityPct}%`,
+                  background: capacityPct >= 85 ? 'var(--danger)' : capacityPct >= 60 ? 'var(--warn)' : 'var(--ok)'
+                }}
+              />
+            </div>
           </div>
 
           <form onSubmit={handleScanSubmit} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
@@ -251,7 +347,18 @@ export default function AttendanceView({
             >
               {cameraActive ? <><CameraOff size={16} aria-hidden="true" /> Band Karein</> : <><Camera size={16} aria-hidden="true" /> Camera Scan</>}
             </button>
+            <button
+              type="button"
+              className={`btn ${nfcActive ? 'btn-primary' : ''}`}
+              onClick={startNfc}
+            >
+              <Nfc size={16} aria-hidden="true" /> {nfcActive ? 'NFC Live' : 'NFC Tap'}
+            </button>
           </form>
+
+          {nfcNote ? (
+            <div className="field-hint" style={{ marginBlockStart: 8 }}>{nfcNote}</div>
+          ) : null}
 
           {cameraError ? (
             <div className="auth-banner" role="alert" style={{ marginBlockStart: 12 }}>
