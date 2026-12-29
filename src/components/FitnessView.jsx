@@ -15,6 +15,27 @@ import { calculateMetrics, formatDateShort, todayISO } from '../lib/automation.j
 import { WeightTrendSvg } from './Charts.jsx';
 import Modal from './Modal.jsx';
 
+let sharedFitnessBeepCtx = null;
+function playFitnessBeep() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedFitnessBeepCtx || sharedFitnessBeepCtx.state === 'closed') {
+      sharedFitnessBeepCtx = new AudioCtx();
+    }
+    if (sharedFitnessBeepCtx.state === 'suspended') {
+      sharedFitnessBeepCtx.resume().catch(() => {});
+    }
+    const osc = sharedFitnessBeepCtx.createOscillator();
+    osc.frequency.value = 920;
+    osc.connect(sharedFitnessBeepCtx.destination);
+    osc.start();
+    osc.stop(sharedFitnessBeepCtx.currentTime + 0.25);
+  } catch {
+    // Audio optional
+  }
+}
+
 export default function FitnessView({
   members,
   workouts,
@@ -55,16 +76,7 @@ export default function FitnessView({
       setSecondsLeft((prev) => {
         if (prev <= 1) {
           setRunning(false);
-          try {
-            const ctx = new (window.AudioContext || window.webkitAudioContext)();
-            const osc = ctx.createOscillator();
-            osc.frequency.value = 920;
-            osc.connect(ctx.destination);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.25);
-          } catch {
-            // Audio optional
-          }
+          playFitnessBeep();
           return 0;
         }
         return prev - 1;

@@ -18,6 +18,7 @@ import {
   deriveMemberStatus,
   formatINR,
   formatTimeShort,
+  isCollectedPayment,
   todayISO
 } from '../lib/automation.js';
 import { FinanceBarsChart, PeakHoursChart } from './Charts.jsx';
@@ -53,7 +54,10 @@ export default function DashboardView({
   const todayCheckIns = attendance.filter((a) => a.dateKey === today && a.gateResult === 'allowed');
   const todayBlocked = attendance.filter((a) => a.dateKey === today && a.gateResult !== 'allowed');
   const totalRevenue = payments
-    .filter((p) => p.status !== 'refunded')
+    .filter(isCollectedPayment)
+    .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
+  const pendingBillsTotal = payments
+    .filter((p) => p.status === 'pending')
     .reduce((sum, p) => sum + Number(p.totalAmount || 0), 0);
   const totalExpenses = expenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const totalDue = members.reduce((sum, m) => sum + Number(m.dueAmount || 0), 0);
@@ -119,12 +123,13 @@ export default function DashboardView({
 
         <div className="kpi-card">
           <div className="kpi-top">
-            <span>Total Kamai (GST sahit)</span>
+            <span>Collected Kamai</span>
             <IndianRupee size={18} color="var(--ok)" aria-hidden="true" />
           </div>
           <div className="kpi-value">{formatINR(totalRevenue)}</div>
           <div className="kpi-meta">
-            <span>Net Profit: <strong>{formatINR(totalRevenue - totalExpenses)}</strong></span>
+            <span>Net: <strong>{formatINR(totalRevenue - totalExpenses)}</strong></span>
+            {pendingBillsTotal > 0 ? <span className="badge badge-warn">{formatINR(pendingBillsTotal)} pending</span> : null}
           </div>
         </div>
 

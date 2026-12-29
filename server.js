@@ -9,6 +9,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import {
   addDaysIsoServer,
   buildAssetLinksJson,
+  deriveMemberStatusServer,
   normalizeWaRecipient,
   phoneKey10Server,
   pickAssignedPlan,
@@ -392,6 +393,41 @@ function markInboundWaProcessed(id) {
   return true;
 }
 
+async function loadPublicSnapshotForWebhook() {
+  if (!adminDb) return {};
+  try {
+    const configuredOwner = String(process.env.WHATSAPP_OWNER_ID || '').trim();
+    const gymDoc = configuredOwner
+      ? await adminDb.collection('gyms').doc(configuredOwner).get()
+      : (await adminDb.collection('gyms').limit(1).get()).docs[0];
+    if (!gymDoc || !gymDoc.exists) return {};
+    const uid = gymDoc.id;
+    const gym = gymDoc.data() || {};
+    const [plansSnap, classesSnap, trainersSnap, dietsSnap] = await Promise.all([
+      adminDb.collection('plans').where('ownerId', '==', uid).limit(8).get(),
+      adminDb.collection('classes').where('ownerId', '==', uid).limit(6).get(),
+      adminDb.collection('trainers').where('ownerId', '==', uid).limit(4).get(),
+      adminDb.collection('diets').where('ownerId', '==', uid).limit(2).get()
+    ]);
+    return {
+      gymName: String(gym.name || 'our gym').slice(0, 80),
+      phone: String(gym.whatsapp || gym.phone || '').slice(0, 20),
+      address: String(gym.address || '').slice(0, 160),
+      city: String(gym.city || '').slice(0, 80),
+      openTime: String(gym.openTime || '05:30').slice(0, 10),
+      closeTime: String(gym.closeTime || '22:30').slice(0, 10),
+      gstEnabled: Boolean(gym.gstEnabled),
+      gstRate: Number(gym.gstRate ?? 18),
+      plans: plansSnap.docs.map((d) => d.data()),
+      classes: classesSnap.docs.map((d) => d.data()),
+      trainers: trainersSnap.docs.map((d) => d.data()),
+      diets: dietsSnap.docs.map((d) => d.data())
+    };
+  } catch {
+    return {};
+  }
+}
+
 // Meta WhatsApp Inbound Messages Webhook (POST) — HMAC-SHA256 verified
 app.post('/api/whatsapp/webhook', async (req, res) => {
   const appSecret = process.env.WHATSAPP_APP_SECRET;
@@ -407,6 +443,10 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
   let inboundCount = 0;
   let repliedCount = 0;
   let skippedDuplicates = 0;
+  const publicSnapshot =
+    process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID
+      ? await loadPublicSnapshotForWebhook()
+      : {};
 
   for (const entry of entries) {
     const changes = Array.isArray(entry?.changes) ? entry.changes : [];
@@ -421,9 +461,10 @@ app.post('/api/whatsapp/webhook', async (req, res) => {
           inboundCount += 1;
           if (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID) {
             const text = String(msg.text.body).slice(0, 600);
+            const gymLabel = publicSnapshot.gymName || 'our gym';
             const aiReply =
-              (await callGeminiChat({ message: text })) ||
-              'Namaste! Free Trial slot book karne ke liye apna Naam, Goal (Fat Loss / Muscle Gain) aur Morning/Evening time reply karein!';
+              (await callGeminiChat({ message: text, publicSnapshot })) ||
+              `Hi! ${gymLabel} desk se Riya 😊 Free trial ya fees ke baare mein batane ke liye apna naam, goal (fat loss / muscle gain) aur morning/evening time reply kar do.`;
             const sendRes = await sendWhatsAppCloudMessage(msg.from, aiReply);
             if (sendRes.sent) repliedCount += 1;
           }
@@ -454,6 +495,9 @@ app.post('/api/automation/cron', async (req, res) => {
   const today = todayIsoIST();
   const todayMs = new Date(`${today}T00:00:00.000Z`).getTime();
 
+  const renderServerTpl = (tpl, vars) =>
+    String(tpl || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (_m, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : ''));
+
   try {
     const gymsSnap = targetOwnerId
       ? [await adminDb.collection('gyms').doc(targetOwnerId).get()].filter((d) => d.exists)
@@ -463,8 +507,18 @@ app.post('/api/automation/cron', async (req, res) => {
     for (const gymDoc of gymsSnap) {
       const uid = gymDoc.id;
       const gym = gymDoc.data() || {};
-      const membersSnap = await adminDb.collection('members').where('ownerId', '==', uid).get();
-      const leadsSnap = await adminDb.collection('leads').where('ownerId', '==', uid).get();
+      const gymName = gym.name || 'your gym';
+      const [membersSnap, leadsSnap, rulesSnap] = await Promise.all([
+        adminDb.collection('members').where('ownerId', '==', uid).get(),
+        adminDb.collection('leads').where('ownerId', '==', uid).get(),
+        adminDb.collection('automations').where('ownerId', '==', uid).get()
+      ]);
+      const rules = rulesSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const expiryRule = rules.find((r) => r.enabled && r.triggerType === 'expiry_before');
+      const overdueRule = rules.find((r) => r.enabled && r.triggerType === 'overdue_after');
+      const expiryThreshold = expiryRule ? Math.max(0, Number(expiryRule.daysThreshold ?? 3)) : Number(gym.graceDays ?? 3);
+      const overdueThreshold = overdueRule ? Math.max(0, Number(overdueRule.daysThreshold ?? 1)) : 1;
+
       const expiring = [];
       const overdue = [];
       membersSnap.forEach((docSnap) => {
@@ -473,10 +527,10 @@ app.post('/api/automation/cron', async (req, res) => {
         const expMs = new Date(`${String(m.expiryDate).slice(0, 10)}T00:00:00.000Z`).getTime();
         if (!Number.isFinite(expMs)) return;
         const diff = Math.round((expMs - todayMs) / 86400000);
-        if (diff >= 0 && diff <= Number(gym.graceDays ?? 3)) {
-          expiring.push({ id: docSnap.id, name: m.name, phone: m.phone, diff });
-        } else if (diff < 0) {
-          overdue.push({ id: docSnap.id, name: m.name, phone: m.phone, diff: Math.abs(diff) });
+        if (diff >= 0 && diff <= expiryThreshold) {
+          expiring.push({ id: docSnap.id, ...m, diff });
+        } else if (diff < 0 && Math.abs(diff) >= overdueThreshold) {
+          overdue.push({ id: docSnap.id, ...m, diff: Math.abs(diff) });
         }
       });
 
@@ -497,20 +551,40 @@ app.post('/api/automation/cron', async (req, res) => {
         const nowIso = new Date().toISOString();
         const candidates = [
           ...expiring.map((m) => ({
-            ruleId: 'cron-expiry',
-            ruleName: 'Daily Cron: Expiry Reminder',
+            ruleId: expiryRule?.id || 'cron-expiry',
+            ruleName: expiryRule?.name || 'Daily Cron: Expiry Reminder',
             targetId: m.id,
             targetName: m.name,
             phone: m.phone,
-            message: `Namaste ${m.name} ji! ${gym.name || 'IronPulse'} membership ${m.diff} din mein expire ho rahi hai. Timely renew karke workout streak continue rakhein!`
+            message: expiryRule?.template
+              ? renderServerTpl(expiryRule.template, {
+                  name: m.name,
+                  code: m.code || '',
+                  plan: m.planName || 'Membership',
+                  expiry: m.expiryDate || '',
+                  days: m.diff,
+                  amount: `₹${Number(m.dueAmount || 0).toLocaleString('en-IN')}`,
+                  gym: gymName
+                })
+              : `Namaste ${m.name} ji! ${gymName} membership ${m.diff} din mein expire ho rahi hai. Timely renew karke workout streak continue rakhein!`
           })),
           ...overdue.map((m) => ({
-            ruleId: 'cron-overdue',
-            ruleName: 'Daily Cron: Overdue Follow-up',
+            ruleId: overdueRule?.id || 'cron-overdue',
+            ruleName: overdueRule?.name || 'Daily Cron: Overdue Follow-up',
             targetId: m.id,
             targetName: m.name,
             phone: m.phone,
-            message: `Hi ${m.name} ji! ${gym.name || 'IronPulse'} membership ${m.diff} din se overdue hai. Aaj renew karein aur apna fitness routine wapas start karein!`
+            message: overdueRule?.template
+              ? renderServerTpl(overdueRule.template, {
+                  name: m.name,
+                  code: m.code || '',
+                  plan: m.planName || 'Membership',
+                  expiry: m.expiryDate || '',
+                  days: m.diff,
+                  amount: `₹${Number(m.dueAmount || 0).toLocaleString('en-IN')}`,
+                  gym: gymName
+                })
+              : `Hi ${m.name} ji! ${gymName} membership ${m.diff} din se overdue hai. Aaj renew karein aur apna fitness routine wapas start karein!`
           }))
         ];
         for (const c of candidates.slice(0, 50)) {
@@ -800,9 +874,13 @@ app.get('/api/automation/digest', async (req, res) => {
     });
 
     let totalRevenue = 0;
+    let collectedRevenue = 0;
+    let pendingAmount = 0;
     paymentsSnap.forEach((doc) => {
       const p = doc.data();
       if (p.status !== 'refunded') totalRevenue += Number(p.totalAmount || 0);
+      if (p.status === 'paid' || p.status === 'partial') collectedRevenue += Number(p.totalAmount || 0);
+      if (p.status === 'pending') pendingAmount += Number(p.totalAmount || 0);
     });
 
     let totalExpenses = 0;
@@ -824,8 +902,10 @@ app.get('/api/automation/digest', async (req, res) => {
         serviceDueEquipment,
         totalDue,
         totalRevenue,
+        collectedRevenue,
+        pendingAmount,
         totalExpenses,
-        netProfit: totalRevenue - totalExpenses
+        netProfit: collectedRevenue - totalExpenses
       }
     });
   } catch (err) {
@@ -835,6 +915,9 @@ app.get('/api/automation/digest', async (req, res) => {
 });
 
 // Separate Member Portal Authentication (Member ID + exact 10-digit registered phone)
+if (process.env.K_SERVICE && !process.env.MEMBER_SESSION_SECRET) {
+  console.warn('WARNING: MEMBER_SESSION_SECRET is not set; member sessions will reset on restart/deploy.');
+}
 const memberSessionSecret = process.env.MEMBER_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const allowMemberLogin = createRateLimiter(15, 60000);
 
@@ -843,11 +926,11 @@ async function buildMemberPortalSnapshot(memberDoc) {
   const ownerId = m.ownerId;
   const [gymSnap, woSnap, dietSnap, attSnap, paySnap, classSnap] = await Promise.all([
     adminDb.collection('gyms').doc(ownerId).get(),
-    adminDb.collection('workouts').where('ownerId', '==', ownerId).limit(30).get(),
-    adminDb.collection('diets').where('ownerId', '==', ownerId).limit(30).get(),
-    adminDb.collection('attendance').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(30).get(),
-    adminDb.collection('payments').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(15).get(),
-    adminDb.collection('classes').where('ownerId', '==', ownerId).limit(20).get()
+    adminDb.collection('workouts').where('ownerId', '==', ownerId).limit(50).get(),
+    adminDb.collection('diets').where('ownerId', '==', ownerId).limit(50).get(),
+    adminDb.collection('attendance').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(500).get(),
+    adminDb.collection('payments').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(200).get(),
+    adminDb.collection('classes').where('ownerId', '==', ownerId).limit(30).get()
   ]);
   const gym = gymSnap.exists ? gymSnap.data() || {} : {};
   const workoutDoc = pickAssignedPlan(
@@ -895,7 +978,7 @@ async function buildMemberPortalSnapshot(memberDoc) {
     }));
 
   const today = todayIsoIST();
-  const status = m.status === 'frozen' ? 'frozen' : m.expiryDate && m.expiryDate < today ? 'overdue' : m.status || 'active';
+  const status = deriveMemberStatusServer(m, today);
 
   return {
     memberId: memberDoc.id,
@@ -912,7 +995,8 @@ async function buildMemberPortalSnapshot(memberDoc) {
     trainerName: m.trainerName || '',
     dueAmount: Number(m.dueAmount || 0),
     gymName: gym.name || 'IronPulse Fitness Studio',
-    gymPhone: gym.phone || '',
+    gymPhone: gym.phone || gym.whatsapp || '',
+    gymWhatsapp: gym.whatsapp || gym.phone || '',
     gymAddress: gym.address || '',
     gymCity: gym.city || '',
     openTime: gym.openTime || '05:30',

@@ -138,6 +138,19 @@ export function toIstDateKey(value) {
   return todayIsoIST(parsed);
 }
 
+export function deriveMemberStatusServer(member, today = todayIsoIST()) {
+  if (!member) return 'active';
+  if (member.status === 'frozen') return 'frozen';
+  if (!member.expiryDate) return member.status || 'active';
+  const a = new Date(`${String(today).slice(0, 10)}T00:00:00.000Z`).getTime();
+  const b = new Date(`${String(member.expiryDate).slice(0, 10)}T00:00:00.000Z`).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return member.status || 'active';
+  const daysLeft = Math.round((b - a) / 86400000);
+  if (daysLeft < 0) return 'overdue';
+  if (daysLeft <= 7) return 'expiring';
+  return 'active';
+}
+
 /**
  * Picks a member's own assigned workout/diet plan first, then an unassigned general template.
  * Never returns another named member's personal plan.

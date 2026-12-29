@@ -686,7 +686,8 @@ export default function MembersView({
             const dt = pickPlan(diets);
             const snapshot = {
               gymName: gym?.name || 'IronPulse Fitness Studio',
-              gymPhone: gym?.phone || '',
+              gymPhone: gym?.phone || gym?.whatsapp || '',
+              gymWhatsapp: gym?.whatsapp || gym?.phone || '',
               gymAddress: gym?.address || '',
               gymCity: gym?.city || '',
               openTime: gym?.openTime || '05:30',

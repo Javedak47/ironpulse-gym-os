@@ -18,6 +18,7 @@ import {
 import {
   addDaysIsoServer,
   buildAssetLinksJson,
+  deriveMemberStatusServer,
   normalizeWaRecipient,
   phoneKey10Server,
   pickAssignedPlan,
@@ -192,6 +193,17 @@ test('manifest.webmanifest is valid JSON with PWA id, maskable icon, and Member 
   assert.ok(m.icons.some((i) => i.sizes === '192x192'));
   assert.ok(m.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
   assert.ok(m.shortcuts.some((s) => s.url === '/?mode=member'));
+});
+
+test('deriveMemberStatusServer returns frozen, overdue, expiring, and active accurately', () => {
+  const today = '2026-12-29';
+  assert.equal(deriveMemberStatusServer({ status: 'frozen', expiryDate: '2026-01-01' }, today), 'frozen');
+  assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '2026-12-28' }, today), 'overdue');
+  assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '2026-12-29' }, today), 'expiring');
+  assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '2027-01-05' }, today), 'expiring');
+  assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '2027-01-06' }, today), 'active');
+  assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '' }, today), 'active');
+  assert.equal(deriveMemberStatusServer(null, today), 'active');
 });
 
 

@@ -16,6 +16,7 @@ export default function SettingsView({
   onSwitchRole,
   onExportBackup,
   onVerifyBackupFile,
+  onRestoreBackupFile,
   onSaveGym,
   onSignIn,
   onSignOut
@@ -298,6 +299,7 @@ export default function SettingsView({
                 style={{ display: 'none' }}
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (file && onVerifyBackupFile) {
                     const text = await file.text();
                     onVerifyBackupFile(text);
@@ -305,6 +307,24 @@ export default function SettingsView({
                 }}
               />
             </label>
+            {onRestoreBackupFile ? (
+              <label className="btn btn-sm" style={{ cursor: 'pointer', borderColor: 'var(--brand)', color: 'var(--brand)' }}>
+                Restore Backup
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      const text = await file.text();
+                      onRestoreBackupFile(text);
+                    }
+                  }}
+                />
+              </label>
+            ) : null}
           </div>
         </div>
 

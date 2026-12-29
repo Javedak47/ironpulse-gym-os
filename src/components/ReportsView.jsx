@@ -16,6 +16,7 @@ import {
   deriveMemberStatus,
   exportToCsv,
   formatINR,
+  isCollectedPayment,
   todayISO
 } from '../lib/automation.js';
 import { buildGstr1Summary, predictChurnRisk } from '../lib/proTools.js';
@@ -50,9 +51,9 @@ export default function ReportsView({
 
   const monthlyTrend = useMemo(() => {
     const months = lastSixMonths();
-    const countable = payments.filter((p) => p.status !== 'refunded');
+    const collected = payments.filter(isCollectedPayment);
     return months.map((m) => {
-      const rev = countable
+      const rev = collected
         .filter((p) => monthKey(p.paidDate) === m.key)
         .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
       const exp = expenses
@@ -80,7 +81,7 @@ export default function ReportsView({
   const methodBreakdown = useMemo(() => {
     const map = {};
     for (const p of payments) {
-      if (p.status === 'refunded') continue;
+      if (!isCollectedPayment(p)) continue;
       const k = String(p.method || 'upi').toUpperCase();
       map[k] = (map[k] || 0) + Number(p.totalAmount || 0);
     }
@@ -91,11 +92,11 @@ export default function ReportsView({
   }, [payments]);
 
   const planPopularity = useMemo(() => {
-    const countable = payments.filter((p) => p.status !== 'refunded');
+    const collected = payments.filter(isCollectedPayment);
     return plans
       .map((pl) => {
         const count = members.filter((m) => m.planId === pl.id || m.planName === pl.name).length;
-        const revenue = countable
+        const revenue = collected
           .filter((p) => p.planId === pl.id || p.planName === pl.name)
           .reduce((s, p) => s + Number(p.totalAmount || 0), 0);
         return { ...pl, count, revenue };
@@ -120,12 +121,13 @@ export default function ReportsView({
   );
 
   const totals = useMemo(() => {
-    const countable = payments.filter((p) => p.status !== 'refunded');
-    const revenue = countable.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const collected = payments.filter(isCollectedPayment);
+    const revenue = collected.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const pending = payments.filter((p) => p.status === 'pending').reduce((s, p) => s + Number(p.totalAmount || 0), 0);
     const expense = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
-    const gst = countable.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
+    const gst = collected.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
     const payroll = trainerPayouts.reduce((s, row) => s + row.total, 0);
-    return { revenue, expense, gst, payroll, profit: revenue - expense };
+    return { revenue, pending, expense, gst, payroll, profit: revenue - expense };
   }, [payments, expenses, trainerPayouts]);
 
   const gstr1 = useMemo(() => buildGstr1Summary(payments), [payments]);
@@ -199,9 +201,11 @@ export default function ReportsView({
           <div className="kpi-meta">Churn / Overdue: <strong>{retention.churn}%</strong></div>
         </div>
         <div className="kpi-card">
-          <div className="kpi-top"><span>Gross Revenue (GST)</span><IndianRupee size={17} color="var(--ok)" aria-hidden="true" /></div>
+          <div className="kpi-top"><span>Collected Revenue (GST)</span><IndianRupee size={17} color="var(--ok)" aria-hidden="true" /></div>
           <div className="kpi-value">{formatINR(totals.revenue)}</div>
-          <div className="kpi-meta">GST Portion: {formatINR(totals.gst)}</div>
+          <div className="kpi-meta">
+            GST: {formatINR(totals.gst)}{totals.pending > 0 ? <> • Pending: <strong className="text-warn">{formatINR(totals.pending)}</strong></> : null}
+          </div>
         </div>
         <div className="kpi-card">
           <div className="kpi-top"><span>Net Profit</span><TrendingUp size={17} color="var(--brand)" aria-hidden="true" /></div>

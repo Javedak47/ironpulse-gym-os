@@ -17,7 +17,7 @@ import {
   exportToCsv,
   formatDateShort,
   formatINR,
-  isCountablePayment,
+  isCollectedPayment,
   nextInvoiceNo,
   todayISO
 } from '../lib/automation.js';
@@ -136,9 +136,9 @@ export default function BillingView({
   });
 
   const totals = useMemo(() => {
-    const countable = payments.filter(isCountablePayment);
-    const revenue = countable.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
-    const gstCollected = countable.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
+    const collected = payments.filter(isCollectedPayment);
+    const revenue = collected.reduce((s, p) => s + Number(p.totalAmount || 0), 0);
+    const gstCollected = collected.reduce((s, p) => s + Number(p.gstAmount || 0), 0);
     const expenseSum = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
     return { revenue, gstCollected, expenseSum, profit: revenue - expenseSum };
   }, [payments, expenses]);
@@ -465,10 +465,21 @@ export default function BillingView({
       {/* Record Payment Modal */}
       <Modal open={payModalOpen} onClose={() => setPayModalOpen(false)} title="Fee Receive &amp; GST Invoice Banayein">
         <form onSubmit={submitPayment}>
+          {!members.length || !plans.length ? (
+            <div className="auth-banner" role="alert" style={{ marginBlockEnd: 12 }}>
+              <span>
+                {!members.length && !plans.length
+                  ? 'Invoice banane ke liye pehle kam se kam 1 Member aur 1 Plan add karein.'
+                  : !members.length
+                    ? 'Abhi koi Member saved nahi hai — pehle Members tab se member add karein.'
+                    : 'Abhi koi Membership Plan saved nahi hai — pehle Plans tab se plan add karein.'}
+              </span>
+            </div>
+          ) : null}
           <div className="form-grid">
             <div className="field span-2">
               <label htmlFor="pay-member">Member Chunein *</label>
-              <select id="pay-member" required value={payForm.memberId} onChange={(e) => setPayForm({ ...payForm, memberId: e.target.value })}>
+              <select id="pay-member" required disabled={!members.length} value={payForm.memberId} onChange={(e) => setPayForm({ ...payForm, memberId: e.target.value })}>
                 {members.map((m) => (
                   <option key={m.id} value={m.id}>{m.name} ({m.code}) — Due {formatINR(m.dueAmount || 0)}</option>
                 ))}
@@ -476,7 +487,7 @@ export default function BillingView({
             </div>
             <div className="field">
               <label htmlFor="pay-plan">Plan *</label>
-              <select id="pay-plan" required value={payForm.planId} onChange={(e) => setPayForm({ ...payForm, planId: e.target.value })}>
+              <select id="pay-plan" required disabled={!plans.length} value={payForm.planId} onChange={(e) => setPayForm({ ...payForm, planId: e.target.value })}>
                 {plans.map((p) => (
                   <option key={p.id} value={p.id}>{p.name} ({formatINR(p.price)})</option>
                 ))}
@@ -566,7 +577,13 @@ export default function BillingView({
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginBlockStart: 16 }}>
             <button type="button" className="btn" onClick={() => setPayModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save &amp; {formatINR(previewTotal)} Invoice</button>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={!members.length || !plans.length || !payForm.memberId || !payForm.planId}
+            >
+              Save &amp; {formatINR(previewTotal)} Invoice
+            </button>
           </div>
         </form>
       </Modal>

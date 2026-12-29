@@ -633,8 +633,13 @@ export default function App() {
 
     const nowIso = new Date().toISOString();
     const isNfc = method === 'nfc';
+    const isVoice = method === 'voice';
     const dbMethod = method === 'qr' || method === 'kiosk' || method === 'manual' ? method : 'kiosk';
-    const finalNote = isNfc ? `NFC tap • ${note}`.slice(0, 200) : note;
+    const finalNote = isNfc
+      ? `NFC tap • ${note}`.slice(0, 200)
+      : isVoice
+        ? `Voice • ${note}`.slice(0, 200)
+        : note;
     const attPayload = {
       ownerId: u.uid,
       memberId: member.id,
@@ -856,6 +861,106 @@ export default function App() {
     toast(`Valid Backup (${res.backup.gymName}): ${totalDocs} total records verified!`, 'ok');
   };
 
+  const handleRestoreBackup = async (rawText) => {
+    const u = await requireAuth();
+    if (!u) return;
+    const res = parseGymBackupJson(rawText);
+    if (!res.ok) {
+      toast(res.error, 'err');
+      return;
+    }
+    const masterCols = [
+      'members',
+      'leads',
+      'plans',
+      'trainers',
+      'classes',
+      'equipment',
+      'products',
+      'workouts',
+      'diets',
+      'progress',
+      'automations'
+    ];
+    const colSummary = masterCols
+      .filter((k) => Array.isArray(res.backup.collections[k]) && res.backup.collections[k].length > 0)
+      .map((k) => `${k}: ${res.backup.collections[k].length}`)
+      .join(', ');
+    const confirmed = window.confirm(
+      `Backup "${res.backup.gymName}" se missing records restore karein?\n\nExisting IDs aur audit collections (payments/attendance/logs) safe rahenge — unhe overwrite nahi kiya jayega.\n${colSummary || 'Sirf gym profile update hogi.'}`
+    );
+    if (!confirmed) return;
+
+    const ops = [];
+    let restoredCount = 0;
+    let skippedCount = 0;
+
+    // 1. Safe Gym profile merge using only rules-allowed keys
+    if (res.backup.gym && typeof res.backup.gym === 'object') {
+      const allowedGymKeys = [
+        'name', 'tagline', 'phone', 'whatsapp', 'address', 'city', 'gstin',
+        'upiId', 'upiPayeeName', 'gstEnabled', 'gstRate', 'openTime',
+        'closeTime', 'graceDays', 'autoFreezeDays', 'currency'
+      ];
+      const safeGym = { ownerId: u.uid, id: u.uid, updatedAt: new Date().toISOString() };
+      for (const k of allowedGymKeys) {
+        if (res.backup.gym[k] !== undefined) safeGym[k] = res.backup.gym[k];
+      }
+      if (safeGym.name) {
+        ops.push((b) => b.set(doc(db, 'gyms', u.uid), safeGym, { merge: true }));
+      }
+    }
+
+    // 2. Non-destructive restore for master collections (skip existing IDs & duplicate member phones)
+    const existingPhones = new Set(activeData.members.map((m) => phoneKey10(m?.phone)).filter(Boolean));
+    for (const colName of masterCols) {
+      const items = res.backup.collections[colName];
+      if (!Array.isArray(items) || !items.length) continue;
+      const existingIds = new Set((activeData[colName] || []).map((d) => d.id).filter(Boolean));
+      for (const raw of items) {
+        if (!raw || typeof raw !== 'object') {
+          skippedCount += 1;
+          continue;
+        }
+        const origId = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '';
+        if (origId && existingIds.has(origId)) {
+          skippedCount += 1;
+          continue;
+        }
+        if (colName === 'members') {
+          const pKey = phoneKey10(raw.phone);
+          if (pKey && existingPhones.has(pKey)) {
+            skippedCount += 1;
+            continue;
+          }
+          if (pKey) existingPhones.add(pKey);
+        }
+        const payload = { ...raw };
+        delete payload.id;
+        payload.ownerId = u.uid;
+        const targetRef = origId ? doc(db, colName, origId) : doc(collection(db, colName));
+        ops.push((b) => b.set(targetRef, payload));
+        restoredCount += 1;
+      }
+    }
+
+    if (!ops.length) {
+      toast(`Sabhi records pehle se maujood hain (${skippedCount} skipped).`, 'ok');
+      return;
+    }
+    try {
+      for (let i = 0; i < ops.length; i += 450) {
+        const batch = writeBatch(db);
+        for (const apply of ops.slice(i, i + 450)) apply(batch);
+        await batch.commit();
+      }
+      toast(`Restore complete: ${restoredCount} records restore hue${skippedCount ? `, ${skippedCount} existing skip hue` : ''}.`, 'ok');
+    } catch (err) {
+      toast('Backup restore mein error aaya — file data check karein.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'restore-backup');
+    }
+  };
+
   const handleStartVoiceCommand = () => {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -1012,9 +1117,77 @@ export default function App() {
         await batch.commit();
       }
       toast(`Automation run: ${generatedLogs.length} messages queue, ${membersToFreeze.length} auto-freeze.`, 'ok');
-      setPage('automations');
+      navigate('automations');
     } catch (err) {
       toast('Automation run fail ho gaya.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'automationLogs');
+    }
+  };
+
+  const handleAddStarterRules = async (rules = []) => {
+    const u = await requireAuth();
+    if (!u || !Array.isArray(rules) || !rules.length) return;
+    const existingTypes = new Set(activeData.automations.map((r) => `${r.triggerType}:${Number(r.daysThreshold ?? 0)}`));
+    const toAdd = rules.filter((r) => !existingTypes.has(`${r.triggerType}:${Number(r.daysThreshold ?? 0)}`));
+    if (!toAdd.length) {
+      toast('Recommended rules pehle se added hain.', 'ok');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    try {
+      const batch = writeBatch(db);
+      for (const r of toAdd) {
+        batch.set(doc(collection(db, 'automations')), {
+          ownerId: u.uid,
+          name: r.name,
+          triggerType: r.triggerType,
+          daysThreshold: Number(r.daysThreshold ?? 0),
+          channel: r.channel || 'whatsapp',
+          enabled: r.enabled !== false,
+          template: r.template,
+          runCount: 0,
+          lastRunAt: '',
+          createdAt: nowIso
+        });
+      }
+      await batch.commit();
+      toast(`${toAdd.length} recommended automation rules add ho gaye!`, 'ok');
+    } catch (err) {
+      toast('Starter rules add nahi ho sake.', 'err');
+      handleFirestoreError(err, OperationType.WRITE, 'automations');
+    }
+  };
+
+  const handleBulkUpdateLogs = async (logs = [], status = 'sent') => {
+    const u = await requireAuth();
+    if (!u) return;
+    const targets = logs.filter((l) => l && l.id && l.status === 'queued');
+    if (!targets.length) {
+      toast('Koi queued message nahi hai.', 'ok');
+      return;
+    }
+    const safeStatus = status === 'dismissed' ? 'dismissed' : 'sent';
+    const confirmed = window.confirm(
+      safeStatus === 'sent'
+        ? `${targets.length} queued messages ko "Sent" mark karein?`
+        : `${targets.length} queued messages ko "Skipped/Dismissed" mark karein?`
+    );
+    if (!confirmed) return;
+    const nowIso = new Date().toISOString();
+    try {
+      for (let i = 0; i < targets.length; i += 450) {
+        const batch = writeBatch(db);
+        for (const log of targets.slice(i, i + 450)) {
+          batch.update(doc(db, 'automationLogs', log.id), {
+            status: safeStatus,
+            sentAt: safeStatus === 'sent' ? nowIso : ''
+          });
+        }
+        await batch.commit();
+      }
+      toast(`${targets.length} messages "${safeStatus}" mark ho gaye.`, 'ok');
+    } catch (err) {
+      toast('Bulk status update fail ho gaya.', 'err');
       handleFirestoreError(err, OperationType.WRITE, 'automationLogs');
     }
   };
@@ -1044,6 +1217,14 @@ export default function App() {
     if (lead.stage === 'converted') {
       toast('Yeh lead pehle hi member ban chuki hai.', 'ok');
       return;
+    }
+    const pKey = phoneKey10(lead.phone);
+    if (pKey) {
+      const dupMem = activeData.members.find((m) => phoneKey10(m?.phone) === pKey);
+      if (dupMem) {
+        toast(`Duplicate member roka gaya: ${lead.phone} pehle se "${dupMem.name}" (${dupMem.code}) mein saved hai. Lead ko "Converted" mark karein.`, 'err');
+        return;
+      }
     }
     const plan = activeData.plans[0];
     const today = todayISO();
@@ -1755,6 +1936,7 @@ export default function App() {
               whatsappAutoSend={Boolean(serverCapabilities.whatsappAutoSend)}
               onSendViaApi={handleSendWhatsAppViaApi}
               onRunAutomations={handleRunAutomations}
+              onAddStarterRules={handleAddStarterRules}
               onToggleRule={(rule) =>
                 saveDoc('automations', { enabled: !rule.enabled }, rule.id, `${rule.name} ${rule.enabled ? 'band' : 'ON'} ho gaya!`)
               }
@@ -1763,6 +1945,7 @@ export default function App() {
               onUpdateLogStatus={(log, status) =>
                 saveDoc('automationLogs', { status, sentAt: status === 'sent' ? new Date().toISOString() : '' }, log.id, 'Status update ho gaya!')
               }
+              onBulkUpdateLogs={handleBulkUpdateLogs}
               onQueueCampaign={handleQueueCampaign}
               onToast={toast}
             />
@@ -1832,6 +2015,7 @@ export default function App() {
               onSwitchRole={handleSwitchRole}
               onExportBackup={handleExportBackup}
               onVerifyBackupFile={handleVerifyBackupFile}
+              onRestoreBackupFile={handleRestoreBackup}
               onSaveGym={async (payload) => {
                 const u = await requireAuth();
                 if (!u) return;

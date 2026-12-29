@@ -139,6 +139,31 @@ export default function MemberPortalView({
   const metrics = useMemo(() => calculateMetrics(bmiForm), [bmiForm]);
 
   const today = todayISO();
+  const workoutChecklistKey = `ip_workout_done:${snapshot?.memberId || snapshot?.code || 'member'}:${today}`;
+  const [workoutDone, setWorkoutDone] = useState({});
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(workoutChecklistKey);
+      const parsed = raw ? JSON.parse(raw) : {};
+      setWorkoutDone(parsed && typeof parsed === 'object' ? parsed : {});
+    } catch {
+      setWorkoutDone({});
+    }
+  }, [workoutChecklistKey]);
+
+  const toggleWorkoutLine = (idx) => {
+    setWorkoutDone((prev) => {
+      const next = { ...prev, [idx]: !prev[idx] };
+      try {
+        window.localStorage.setItem(workoutChecklistKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
   const recentCheckIns = useMemo(
     () => (Array.isArray(snapshot?.recentAttendance) ? snapshot.recentAttendance : []),
     [snapshot?.recentAttendance]
@@ -158,6 +183,22 @@ export default function MemberPortalView({
     }
     return out;
   }, [recentCheckIns, today]);
+
+  const last14Attendance = useMemo(() => {
+    const cutoff = addDaysISO(today, -13);
+    return recentCheckIns.filter((a) => {
+      const dk = toISTDateKey(a.dateKey || a.checkInAt);
+      return dk && dk >= cutoff;
+    });
+  }, [recentCheckIns, today]);
+
+  const workoutLines = useMemo(() => {
+    const raw = String(snapshot?.workout?.scheduleText || '');
+    return raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+  }, [snapshot?.workout?.scheduleText]);
 
   if (!snapshot) return null;
 
@@ -192,11 +233,18 @@ export default function MemberPortalView({
           ? 'status-expiring'
           : '';
 
-  const gymWaUrl = snapshot.gymPhone
-    ? buildWhatsAppUrl(snapshot.gymPhone, `Namaste ${snapshot.gymName || 'Gym'} team! Main ${snapshot.name} (${snapshot.code}) bol raha/rahi hoon.`)
+  const gymWaTarget = snapshot.gymWhatsapp || snapshot.gymPhone || '';
+  const gymWaUrl = gymWaTarget
+    ? buildWhatsAppUrl(gymWaTarget, `Namaste ${snapshot.gymName || 'Gym'} team! Main ${snapshot.name} (${snapshot.code}) bol raha/rahi hoon.`)
+    : '';
+  const freezeWaUrl = gymWaTarget
+    ? buildWhatsAppUrl(
+        gymWaTarget,
+        `Namaste ${snapshot.gymName || 'Gym'} team! Main ${snapshot.name} (${snapshot.code}). Mujhe apni membership kuch dinon ke liye freeze karwani hai — please confirm karein.`
+      )
     : '';
 
-  const gymTel = String(snapshot.gymPhone || '').replace(/[^\d+]/g, '');
+  const gymTel = String(snapshot.gymPhone || snapshot.gymWhatsapp || '').replace(/[^\d+]/g, '');
 
   const fmtTimer = `${String(Math.floor(secondsLeft / 60)).padStart(2, '0')}:${String(secondsLeft % 60).padStart(2, '0')}`;
 
@@ -446,6 +494,31 @@ export default function MemberPortalView({
             <p className="field-hint" style={{ textAlign: 'center', margin: 0 }}>
               Reception scanner ke saamne yeh QR dikhayein — instant entry!
             </p>
+
+            <section className="member-card no-print">
+              <h2><CalendarCheck2 size={17} color="var(--info)" aria-hidden="true" /> Last 14 Days Attendance ({last14Attendance.length})</h2>
+              {last14Attendance.length ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: '0.84rem' }}>
+                  {last14Attendance.slice(0, 20).map((a, idx) => (
+                    <div key={`${a.checkInAt}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '7px 10px', borderRadius: 10, background: 'var(--surface-2)' }}>
+                      <div>
+                        <strong className="tabular">{formatDateShort(a.dateKey || a.checkInAt)}</strong>
+                        <div className="field-hint tabular">
+                          In: {formatTimeShort(a.checkInAt)}{a.checkOutAt ? ` • Out: ${formatTimeShort(a.checkOutAt)}` : ''}
+                        </div>
+                      </div>
+                      <span className={`badge ${a.gateResult === 'allowed' ? 'badge-ok' : 'badge-danger'}`}>
+                        {a.gateResult === 'allowed' ? 'Allowed' : 'Blocked'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Pichle 14 din mein koi check-in log nahi hai. Aaj gym mein QR scan karein!
+                </p>
+              )}
+            </section>
           </>
         ) : null}
 
@@ -496,7 +569,14 @@ export default function MemberPortalView({
             </section>
 
             <section className="member-card">
-              <h2><Dumbbell size={18} color="var(--brand)" aria-hidden="true" /> {snapshot.workout?.name || 'Mera Workout Split'}</h2>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <h2 style={{ margin: 0 }}><Dumbbell size={18} color="var(--brand)" aria-hidden="true" /> {snapshot.workout?.name || 'Mera Workout Split'}</h2>
+                {workoutLines.length ? (
+                  <span className="badge badge-ok tabular">
+                    {workoutLines.filter((_, idx) => Boolean(workoutDone[idx])).length}/{workoutLines.length} done today
+                  </span>
+                ) : null}
+              </div>
               {snapshot.workout ? (
                 <>
                   <div className="chip-row">
@@ -504,9 +584,39 @@ export default function MemberPortalView({
                     {snapshot.workout.level ? <span className="badge badge-ok">{snapshot.workout.level}</span> : null}
                     {snapshot.workout.daysPerWeek ? <span className="badge badge-warn">{snapshot.workout.daysPerWeek} days/week</span> : null}
                   </div>
-                  <pre style={{ margin: 0, fontFamily: 'var(--font-sans)', fontSize: '0.86rem', whiteSpace: 'pre-wrap', lineHeight: 1.55 }}>
-                    {snapshot.workout.scheduleText}
-                  </pre>
+                  {workoutLines.length ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {workoutLines.map((line, idx) => {
+                        const checked = Boolean(workoutDone[idx]);
+                        return (
+                          <label
+                            key={`${idx}-${line.slice(0, 16)}`}
+                            className="checkbox-row"
+                            style={{
+                              padding: '8px 10px',
+                              borderRadius: 10,
+                              background: checked ? 'rgba(16, 185, 129, 0.1)' : 'var(--surface-2)',
+                              cursor: 'pointer',
+                              fontSize: '0.86rem',
+                              textDecoration: checked ? 'line-through' : 'none',
+                              opacity: checked ? 0.72 : 1
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleWorkoutLine(idx)}
+                            />
+                            <span>{line}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <pre style={{ margin: 0, fontFamily: 'var(--font-sans)', fontSize: '0.86rem', whiteSpace: 'pre-wrap', lineHeight: 1.55 }}>
+                      {snapshot.workout.scheduleText}
+                    </pre>
+                  )}
                 </>
               ) : (
                 <p className="field-hint" style={{ margin: 0 }}>
@@ -618,10 +728,10 @@ export default function MemberPortalView({
                       >
                         <Copy size={13} aria-hidden="true" /> Copy UPI ID
                       </button>
-                      {snapshot.gymPhone ? (
+                      {gymWaTarget ? (
                         <a
                           className="btn btn-whatsapp btn-sm"
-                          href={buildWhatsAppUrl(snapshot.gymPhone, `Hi ${snapshot.gymName}! Maine (${snapshot.name}, ${snapshot.code}) ${formatINR(dueAmount)} UPI se pay kar diya hai. Screenshot bhej raha/rahi hoon.`)}
+                          href={buildWhatsAppUrl(gymWaTarget, `Hi ${snapshot.gymName}! Maine (${snapshot.name}, ${snapshot.code}) ${formatINR(dueAmount)} UPI se pay kar diya hai. Screenshot bhej raha/rahi hoon.`)}
                           target="_blank"
                           rel="noopener noreferrer"
                         >
@@ -684,6 +794,11 @@ export default function MemberPortalView({
                 {gymWaUrl ? (
                   <a className="btn btn-whatsapp btn-sm" href={gymWaUrl} target="_blank" rel="noopener noreferrer">
                     <MessageCircle size={14} aria-hidden="true" /> WhatsApp Gym
+                  </a>
+                ) : null}
+                {freezeWaUrl && snapshot.status !== 'frozen' ? (
+                  <a className="btn btn-sm" href={freezeWaUrl} target="_blank" rel="noopener noreferrer">
+                    <Pause size={14} aria-hidden="true" /> Request Freeze
                   </a>
                 ) : null}
                 {onExit ? (

@@ -45,6 +45,45 @@ export function isCountablePayment(payment) {
   return Boolean(payment) && payment.status !== 'refunded';
 }
 
+export function isCollectedPayment(payment) {
+  return Boolean(payment) && (payment.status === 'paid' || payment.status === 'partial');
+}
+
+export const STARTER_AUTOMATION_RULES = [
+  {
+    name: 'Expiry se 3 din pehle Reminder',
+    triggerType: 'expiry_before',
+    daysThreshold: 3,
+    channel: 'whatsapp',
+    enabled: true,
+    template: 'Namaste {{name}} ji! {{gym}} ka aapka {{plan}} {{expiry}} ko expire ho raha hai ({{days}} din bache hain). Timely renew karke streak continue rakhein!'
+  },
+  {
+    name: 'Overdue Fees Follow-Up',
+    triggerType: 'overdue_after',
+    daysThreshold: 1,
+    channel: 'whatsapp',
+    enabled: true,
+    template: 'Hi {{name}} ji! {{gym}} membership {{expiry}} ko expire ho gayi hai. Pending fee {{amount}} clear karke workout wapas start karein!'
+  },
+  {
+    name: 'Absent Member Win-Back (7 Days)',
+    triggerType: 'inactive_days',
+    daysThreshold: 7,
+    channel: 'whatsapp',
+    enabled: true,
+    template: 'Hi {{name}} ji! {{days}} din se gym mein dikhe nahi — sab theek hai na? Kal ka session miss mat karna, coach aapka wait kar rahe hain!'
+  },
+  {
+    name: 'Birthday Wish + Offer',
+    triggerType: 'birthday',
+    daysThreshold: 0,
+    channel: 'whatsapp',
+    enabled: true,
+    template: 'Happy Birthday {{name}} ji! {{gym}} team ki taraf se dher saari shubhkamnayein. Aaj reception par special birthday reward collect karein!'
+  }
+];
+
 export function nextInvoiceNo(payments = [], year = Number(todayISO().slice(0, 4))) {
   const prefix = `IP-${year}-`;
   let maxSeq = 100;

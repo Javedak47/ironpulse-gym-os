@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  STARTER_AUTOMATION_RULES,
   addDaysISO,
   buildCampaignLogs,
   buildCsvString,
@@ -13,6 +14,7 @@ import {
   deriveMemberStatus,
   evaluateAutomations,
   formatINR,
+  isCollectedPayment,
   isCountablePayment,
   nextInvoiceNo,
   nextMemberCode,
@@ -254,5 +256,26 @@ test('toISTDateKey converts UTC timestamps to IST date while preserving plain YY
   assert.equal(toISTDateKey(''), '');
   assert.equal(toISTDateKey(null), '');
   assert.equal(toISTDateKey(new Date('2026-12-26T20:00:00.000Z')), '2026-12-27');
+});
+
+test('isCollectedPayment counts only paid/partial and STARTER_AUTOMATION_RULES are valid', () => {
+  assert.equal(isCollectedPayment({ status: 'paid' }), true);
+  assert.equal(isCollectedPayment({ status: 'partial' }), true);
+  assert.equal(isCollectedPayment({ status: 'pending' }), false);
+  assert.equal(isCollectedPayment({ status: 'refunded' }), false);
+  assert.equal(isCollectedPayment(null), false);
+
+  assert.ok(Array.isArray(STARTER_AUTOMATION_RULES) && STARTER_AUTOMATION_RULES.length >= 4);
+  const allowedTriggers = new Set([
+    'expiry_before', 'overdue_after', 'inactive_days', 'birthday',
+    'welcome', 'lead_followup', 'low_stock', 'equipment_service', 'trainer_payout'
+  ]);
+  for (const r of STARTER_AUTOMATION_RULES) {
+    assert.ok(r.name && r.name.length <= 140);
+    assert.ok(allowedTriggers.has(r.triggerType));
+    assert.equal(r.channel, 'whatsapp');
+    assert.equal(r.enabled, true);
+    assert.ok(r.template && r.template.length <= 1000);
+  }
 });
 

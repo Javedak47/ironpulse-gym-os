@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   CAMPAIGN_PRESETS,
+  STARTER_AUTOMATION_RULES,
   TRIGGER_LABELS,
   buildCampaignLogs,
   buildWhatsAppUrl,
@@ -34,15 +35,18 @@ export default function AutomationsView({
   whatsappAutoSend = false,
   onSendViaApi,
   onRunAutomations,
+  onAddStarterRules,
   onToggleRule,
   onSaveRule,
   onDeleteRule,
   onUpdateLogStatus,
+  onBulkUpdateLogs,
   onQueueCampaign,
   onToast
 }) {
   const [subTab, setSubTab] = useState('rules');
   const [sendingId, setSendingId] = useState('');
+  const [openedLogIds, setOpenedLogIds] = useState({});
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState(null);
   const [form, setForm] = useState({
@@ -199,6 +203,7 @@ export default function AutomationsView({
       </div>
 
       {subTab === 'rules' ? (
+        automations.length ? (
         <div className="grid-2">
           {automations.map((rule) => (
             <div key={rule.id} className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -242,6 +247,22 @@ export default function AutomationsView({
             </div>
           ))}
         </div>
+        ) : (
+          <div className="panel empty-state" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+            <strong>Abhi koi automation rule nahi bana hai</strong>
+            <span>Expiry reminder, overdue fees, absent win-back aur birthday wish rules ek click mein add karein.</span>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              {onAddStarterRules ? (
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => onAddStarterRules(STARTER_AUTOMATION_RULES)}>
+                  <Zap size={14} aria-hidden="true" /> Recommended Rules Add Karein ({STARTER_AUTOMATION_RULES.length})
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-sm" onClick={openNew}>
+                <Plus size={14} aria-hidden="true" /> Custom Rule Banayein
+              </button>
+            </div>
+          </div>
+        )
       ) : null}
 
       {subTab === 'campaign' ? (
@@ -338,17 +359,37 @@ export default function AutomationsView({
           .filter((l) => outboxFilter === 'all' || l.status === outboxFilter);
         return (
           <>
-            <div className="chip-row" role="group" aria-label="Outbox status filter" style={{ marginBlockEnd: 10 }}>
-              {[
-                ['all', `Sabhi (${automationLogs.length})`],
-                ['queued', `Queued (${queuedCount})`],
-                ['sent', `Sent (${automationLogs.filter((l) => l.status === 'sent').length})`],
-                ['dismissed', `Dismissed (${automationLogs.filter((l) => l.status === 'dismissed').length})`]
-              ].map(([val, label]) => (
-                <button key={val} type="button" className="chip" aria-pressed={outboxFilter === val} onClick={() => setOutboxFilter(val)}>
-                  {label}
-                </button>
-              ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBlockEnd: 10 }}>
+              <div className="chip-row" role="group" aria-label="Outbox status filter">
+                {[
+                  ['all', `Sabhi (${automationLogs.length})`],
+                  ['queued', `Queued (${queuedCount})`],
+                  ['sent', `Sent (${automationLogs.filter((l) => l.status === 'sent').length})`],
+                  ['dismissed', `Dismissed (${automationLogs.filter((l) => l.status === 'dismissed').length})`]
+                ].map(([val, label]) => (
+                  <button key={val} type="button" className="chip" aria-pressed={outboxFilter === val} onClick={() => setOutboxFilter(val)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {queuedCount > 0 && onBulkUpdateLogs ? (
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onBulkUpdateLogs(automationLogs.filter((l) => l.status === 'queued'), 'sent')}
+                  >
+                    <Check size={13} aria-hidden="true" /> Mark All Sent
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => onBulkUpdateLogs(automationLogs.filter((l) => l.status === 'queued'), 'dismissed')}
+                  >
+                    Skip All ({queuedCount})
+                  </button>
+                </div>
+              ) : null}
             </div>
             <div tabIndex={0} role="region" aria-label="Automation message outbox" className="table-wrapper">
               <table className="data-table">
@@ -363,7 +404,9 @@ export default function AutomationsView({
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedLogs.map((log) => (
+                  {sortedLogs.map((log) => {
+                    const isOpened = Boolean(openedLogIds[log.id]);
+                    return (
                     <tr key={log.id}>
                       <th scope="row">
                         <div>{log.targetName}</div>
@@ -375,8 +418,8 @@ export default function AutomationsView({
                       </td>
                       <td data-label="Time" className="tabular">{formatTimeShort(log.triggeredAt)}</td>
                       <td data-label="Status">
-                        <span className={`badge ${log.status === 'sent' ? 'badge-ok' : log.status === 'dismissed' ? 'badge-neutral' : 'badge-warn'}`}>
-                          {log.status}
+                        <span className={`badge ${log.status === 'sent' ? 'badge-ok' : log.status === 'dismissed' ? 'badge-neutral' : isOpened ? 'badge-info' : 'badge-warn'}`}>
+                          {log.status === 'queued' && isOpened ? 'opened' : log.status}
                         </span>
                       </td>
                       <td data-label="Actions">
@@ -405,10 +448,13 @@ export default function AutomationsView({
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={() => {
-                                if (log.status !== 'sent') onUpdateLogStatus(log, 'sent');
+                                if (log.status === 'queued') {
+                                  setOpenedLogIds((prev) => ({ ...prev, [log.id]: true }));
+                                  onToast?.('WhatsApp khul gaya — send karne ke baad ✓ dabakar Sent mark karein.', 'ok');
+                                }
                               }}
                             >
-                              <MessageCircle size={13} aria-hidden="true" /> Send
+                              <MessageCircle size={13} aria-hidden="true" /> {isOpened && log.status === 'queued' ? 'Open Again' : 'Send'}
                             </a>
                           ) : null}
                           <button
@@ -424,8 +470,14 @@ export default function AutomationsView({
                           </button>
                           {log.status === 'queued' ? (
                             <>
-                              <button type="button" className="icon-btn" aria-label="Mark as sent" onClick={() => onUpdateLogStatus(log, 'sent')} style={{ color: 'var(--ok)' }}>
-                                <Check size={14} aria-hidden="true" />
+                              <button
+                                type="button"
+                                className={isOpened ? 'btn btn-primary btn-sm' : 'icon-btn'}
+                                aria-label="Mark as sent"
+                                onClick={() => onUpdateLogStatus(log, 'sent')}
+                                style={isOpened ? undefined : { color: 'var(--ok)' }}
+                              >
+                                <Check size={14} aria-hidden="true" />{isOpened ? ' Sent' : ''}
                               </button>
                               <button type="button" className="btn btn-sm btn-ghost" onClick={() => onUpdateLogStatus(log, 'dismissed')}>
                                 Skip
@@ -435,7 +487,8 @@ export default function AutomationsView({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {!sortedLogs.length ? (
                     <tr>
                       <td colSpan={6} className="empty-state">
