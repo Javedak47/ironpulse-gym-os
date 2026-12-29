@@ -1829,14 +1829,46 @@ dialog.nav-drawer::backdrop {
   padding-block: 11px;
 }
 
+.auth-gate.mode-member {
+  --brand: #059669;
+  --brand-solid: #059669;
+  --brand-strong: #047857;
+  --brand-soft: rgba(16, 185, 129, 0.16);
+  background: radial-gradient(circle at top left, rgba(16, 185, 129, 0.22), transparent 50%),
+    radial-gradient(circle at bottom right, rgba(14, 165, 233, 0.12), transparent 46%),
+    var(--bg);
+}
+
+.auth-gate.mode-member .auth-gate-brand span {
+  color: #059669;
+  font-weight: 700;
+}
+
+.auth-gate.mode-owner .auth-gate-brand span {
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.auth-gate.mode-member .auth-gate-card {
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.auth-gate.mode-owner .auth-gate-card {
+  border-color: rgba(249, 87, 31, 0.35);
+}
+
 /* ==================== DEDICATED MEMBER APP PORTAL ==================== */
 .member-app {
+  --brand: #059669;
+  --brand-solid: #059669;
+  --brand-strong: #047857;
+  --brand-soft: rgba(16, 185, 129, 0.15);
   min-block-size: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
-  background: radial-gradient(circle at top left, rgba(16, 185, 129, 0.14), transparent 42%),
-    radial-gradient(circle at top right, var(--brand-soft), transparent 40%),
+  background: radial-gradient(circle at top left, rgba(16, 185, 129, 0.2), transparent 44%),
+    radial-gradient(circle at bottom right, rgba(14, 165, 233, 0.12), transparent 42%),
     var(--bg);
   padding-block-end: calc(78px + env(safe-area-inset-bottom, 0px));
 }
@@ -1848,9 +1880,9 @@ dialog.nav-drawer::backdrop {
   inline-size: 100%;
   display: flex;
   justify-content: center;
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  background: color-mix(in srgb, var(--surface) 92%, rgba(16, 185, 129, 0.08));
   backdrop-filter: blur(12px);
-  border-block-end: 1px solid var(--border);
+  border-block-end: 1px solid rgba(16, 185, 129, 0.28);
 }
 
 .member-app-header-inner {

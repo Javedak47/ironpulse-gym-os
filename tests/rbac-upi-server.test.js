@@ -201,6 +201,7 @@ test('manifest.webmanifest is valid JSON with PWA id, maskable icon, and Member 
   assert.equal(m.prefer_related_applications, false);
   assert.ok(m.icons.some((i) => i.sizes === '192x192'));
   assert.ok(m.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+  assert.ok(m.shortcuts.some((s) => s.url === '/?mode=owner'));
   assert.ok(m.shortcuts.some((s) => s.url === '/?mode=member'));
 });
 

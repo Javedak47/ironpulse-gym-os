@@ -1,9 +1,11 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
   linkWithPhoneNumber,
   RecaptchaVerifier,
+  setPersistence,
   signInWithPhoneNumber,
   signInWithPopup,
   signOut
@@ -16,6 +18,14 @@ export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+// Isolated in-memory Auth instance for Member SMS OTP so verifying a member phone
+// never overwrites or signs out an active Owner session in the same browser.
+const memberOtpApp =
+  getApps().find((a) => a.name === 'member-otp-auth') ||
+  initializeApp(firebaseConfig, 'member-otp-auth');
+const memberOtpAuth = getAuth(memberOtpApp);
+setPersistence(memberOtpAuth, inMemoryPersistence).catch(() => {});
 
 export const OperationType = {
   CREATE: 'create',
@@ -140,7 +150,7 @@ export function clearRecaptchaVerifier() {
   }
 }
 
-export async function sendPhoneOtp(rawPhone, containerId) {
+export async function sendPhoneOtp(rawPhone, containerId, { scope = 'owner' } = {}) {
   const e164 = normalizeClientE164India(rawPhone);
   if (!e164) {
     return { ok: false, error: 'Valid 10-digit Indian mobile number daalein (jaise 9810011223).' };
@@ -148,6 +158,7 @@ export async function sendPhoneOtp(rawPhone, containerId) {
   if (window.location.hostname === '127.0.0.1') {
     return { ok: false, error: 'OTP login ke liye localhost ya live IronPulse URL open karein.' };
   }
+  const targetAuth = scope === 'member' ? memberOtpAuth : auth;
   try {
     if (!activeRecaptcha || activeRecaptchaContainer !== containerId) {
       clearRecaptchaVerifier();
@@ -156,14 +167,22 @@ export async function sendPhoneOtp(rawPhone, containerId) {
         return { ok: false, error: 'reCAPTCHA container ready nahi tha. Dobara try karein.' };
       }
       el.innerHTML = '';
-      activeRecaptcha = new RecaptchaVerifier(auth, el, { size: 'invisible' });
+      activeRecaptcha = new RecaptchaVerifier(targetAuth, el, { size: 'invisible' });
       activeRecaptchaContainer = containerId;
     }
-    const confirmationResult = await signInWithPhoneNumber(auth, e164, activeRecaptcha);
+    const confirmationResult = await signInWithPhoneNumber(targetAuth, e164, activeRecaptcha);
     return { ok: true, e164, confirmationResult };
   } catch (err) {
     clearRecaptchaVerifier();
     return { ok: false, code: err?.code || '', error: mapPhoneAuthError(err) };
+  }
+}
+
+export async function signOutMemberOtpAuth() {
+  try {
+    await signOut(memberOtpAuth);
+  } catch {
+    // Ignore cleanup errors
   }
 }
 

@@ -46,6 +46,7 @@ import {
   isEmbeddedPreview,
   sendPhoneOtp,
   signInWithGoogle,
+  signOutMemberOtpAuth,
   signOutUser
 } from './firebase.js';
 import {
@@ -55,6 +56,7 @@ import {
   evaluateAutomations,
   nextInvoiceNo,
   nextMemberCode,
+  resolvePortalMode,
   toISTDateKey,
   todayISO
 } from './lib/automation.js';
@@ -229,9 +231,11 @@ export default function App() {
   const [gateMode, setGateMode] = useState(() => {
     try {
       const m = new URLSearchParams(window.location.search).get('mode');
-      return m === 'member' ? 'member' : 'owner';
+      if (m === 'member') return 'member';
+      if (m === 'owner') return 'owner';
+      return '';
     } catch {
-      return 'owner';
+      return '';
     }
   });
   const [memberSession, setMemberSession] = useState(() => {
@@ -289,6 +293,32 @@ export default function App() {
     confirmResolveRef.current = null;
     setConfirmState(null);
     fn?.(Boolean(accepted));
+  }, []);
+
+  const switchPortalMode = useCallback((nextMode) => {
+    const target = nextMode === 'member' ? 'member' : 'owner';
+    setGateMode(target);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('mode', target);
+      if (target === 'member') url.searchParams.delete('tab');
+      window.history.replaceState({ ...(window.history.state || {}), ipPortalMode: target }, '', url.toString());
+    } catch {
+      // Ignore history errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopMode = () => {
+      try {
+        const m = new URLSearchParams(window.location.search).get('mode');
+        setGateMode(m === 'member' ? 'member' : m === 'owner' ? 'owner' : '');
+      } catch {
+        // Ignore URL errors
+      }
+    };
+    window.addEventListener('popstate', onPopMode);
+    return () => window.removeEventListener('popstate', onPopMode);
   }, []);
 
   const toast = useCallback((text, type = 'ok') => {
@@ -527,6 +557,7 @@ export default function App() {
     try {
       const signedIn = await signInWithGoogle();
       if (signedIn) {
+        switchPortalMode('owner');
         toast(`Swagat hai, ${signedIn.displayName || signedIn.email}!`, 'ok');
       }
       return signedIn;
@@ -545,7 +576,7 @@ export default function App() {
       }
       return null;
     }
-  }, [toast]);
+  }, [switchPortalMode, toast]);
 
   const requireAuth = useCallback(async () => {
     if (auth.currentUser) return auth.currentUser;
@@ -1504,6 +1535,7 @@ export default function App() {
       } catch {
         // Ignore storage errors
       }
+      switchPortalMode('member');
       toast(`Swagat hai, ${data.snapshot.name}!`, 'ok');
       return { ok: true };
     } catch {
@@ -1519,12 +1551,13 @@ export default function App() {
     } catch {
       // Ignore storage errors
     }
+    switchPortalMode('member');
     toast(`Swagat hai, ${snapshot.name}!`, 'ok');
   };
 
   const handleOwnerSendOtp = async (phone, containerId) => {
     memberPhoneAuthInFlightRef.current = false;
-    const res = await sendPhoneOtp(phone, containerId);
+    const res = await sendPhoneOtp(phone, containerId, { scope: 'owner' });
     if (res.ok) {
       ownerOtpConfirmRef.current = res.confirmationResult;
       return { ok: true, e164: res.e164 };
@@ -1538,12 +1571,13 @@ export default function App() {
     const res = await confirmPhoneOtp(ownerOtpConfirmRef.current, otp);
     if (!res.ok) return res;
     ownerOtpConfirmRef.current = null;
+    switchPortalMode('owner');
     toast('Mobile OTP login successful!', 'ok');
     return { ok: true };
   };
 
   const handleMemberSendSmsOtp = async (phone, containerId) => {
-    const res = await sendPhoneOtp(phone, containerId);
+    const res = await sendPhoneOtp(phone, containerId, { scope: 'member' });
     if (res.ok) {
       memberOtpConfirmRef.current = res.confirmationResult;
       return { ok: true, e164: res.e164, cooldownSec: 45 };
@@ -1572,12 +1606,8 @@ export default function App() {
     } catch {
       return { ok: false, error: 'Server se connect nahi hua. Internet check karke dobara try karein.' };
     } finally {
-      // Sign out temporary Firebase Phone Auth user so Member mode never leaks into Owner mode
-      try {
-        await signOutUser();
-      } catch {
-        // Ignore signOut errors
-      }
+      // Only clear the isolated in-memory member OTP instance — never sign out an active Owner!
+      await signOutMemberOtpAuth();
       memberPhoneAuthInFlightRef.current = false;
     }
   };
@@ -1624,7 +1654,7 @@ export default function App() {
       // Ignore storage errors
     }
     setMemberSession(null);
-    setGateMode('member');
+    switchPortalMode('member');
     toast('Member logout ho gaya.', 'ok');
   };
 
@@ -1826,21 +1856,62 @@ export default function App() {
     );
   }
 
-  if (memberSession?.snapshot) {
+  const activePortalMode = resolvePortalMode({
+    search: typeof window === 'undefined' ? '' : window.location.search,
+    gateMode,
+    hasOwner: Boolean(user),
+    hasMember: Boolean(memberSession?.snapshot)
+  });
+
+  if (activePortalMode === 'member') {
+    if (memberSession?.snapshot) {
+      return (
+        <>
+          <MemberPortalView
+            snapshot={memberSession.snapshot}
+            memberMode
+            colorScheme={colorScheme}
+            canInstallApp={Boolean(installPrompt)}
+            isAppInstalled={isAppInstalled}
+            onInstallApp={handleInstallApp}
+            onToggleTheme={toggleQuickTheme}
+            onBookClass={handleMemberBookClass}
+            onSubmitFreezeRequest={handleMemberFreezeRequest}
+            onToast={toast}
+            onExit={handleMemberLogout}
+          />
+          <div className="toast-region" aria-live="polite" aria-atomic="true">
+            {toasts.map((t) => (
+              <div key={t.id} className={`toast ${t.type}`}>{t.text}</div>
+            ))}
+          </div>
+        </>
+      );
+    }
+
     return (
       <>
-        <MemberPortalView
-          snapshot={memberSession.snapshot}
-          memberMode
+        <AuthGateView
+          initialMode="member"
+          onModeChange={switchPortalMode}
+          hasOwnerSession={Boolean(user)}
+          hasMemberSession={Boolean(memberSession?.snapshot)}
           colorScheme={colorScheme}
+          onToggleTheme={toggleQuickTheme}
+          onOwnerSignIn={handleSignIn}
+          onOwnerSendOtp={handleOwnerSendOtp}
+          onOwnerVerifyOtp={handleOwnerVerifyOtp}
+          onMemberLogin={handleMemberLogin}
+          onMemberSendSmsOtp={handleMemberSendSmsOtp}
+          onMemberVerifySmsOtp={handleMemberVerifySmsOtp}
+          onMemberSendWaOtp={handleMemberSendWaOtp}
+          onMemberVerifyWaOtp={handleMemberVerifyWaOtp}
+          whatsappOtpConfigured={Boolean(serverCapabilities.whatsappOtpConfigured || serverCapabilities.whatsappAutoSend)}
           canInstallApp={Boolean(installPrompt)}
           isAppInstalled={isAppInstalled}
           onInstallApp={handleInstallApp}
-          onToggleTheme={toggleQuickTheme}
-          onBookClass={handleMemberBookClass}
-          onSubmitFreezeRequest={handleMemberFreezeRequest}
-          onToast={toast}
-          onExit={handleMemberLogout}
+          authHint={authHint}
+          authFallbackUrl={authFallbackUrl}
         />
         <div className="toast-region" aria-live="polite" aria-atomic="true">
           {toasts.map((t) => (
@@ -1853,12 +1924,12 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="auth-gate" style={{ justifyContent: 'center', alignItems: 'center' }}>
+      <div className="auth-gate mode-owner" style={{ justifyContent: 'center', alignItems: 'center' }}>
         <div className="auth-gate-brand">
           <img src="/images/ironpulse-logo.jpg" alt="IronPulse OS logo" />
           <div>
             <strong>IRONPULSE OS</strong>
-            <span>Loading secure portal...</span>
+            <span>Loading Admin Command Center...</span>
           </div>
         </div>
       </div>
@@ -1869,7 +1940,10 @@ export default function App() {
     return (
       <>
         <AuthGateView
-          initialMode={gateMode}
+          initialMode="owner"
+          onModeChange={switchPortalMode}
+          hasOwnerSession={Boolean(user)}
+          hasMemberSession={Boolean(memberSession?.snapshot)}
           colorScheme={colorScheme}
           onToggleTheme={toggleQuickTheme}
           onOwnerSignIn={handleSignIn}
@@ -2354,7 +2428,7 @@ export default function App() {
               onSignIn={handleSignIn}
               onSignOut={async () => {
                 await signOutUser();
-                setGateMode('owner');
+                switchPortalMode('owner');
                 toast('Sign out ho gaye.', 'ok');
               }}
               onToast={toast}

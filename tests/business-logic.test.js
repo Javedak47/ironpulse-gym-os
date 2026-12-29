@@ -22,6 +22,7 @@ import {
   normalizeIndianPhone,
   parseAttendanceQr,
   qrSecondsRemaining,
+  resolvePortalMode,
   toISTDateKey,
   todayISO
 } from '../src/lib/automation.js';
@@ -310,5 +311,23 @@ test('parseAttendanceQr handles static cards and rejects stale rotating QRs whil
 
   const rem = qrSecondsRemaining(now, 60);
   assert.ok(rem >= 1 && rem <= 60);
+});
+
+test('resolvePortalMode keeps Owner and Member portals strictly isolated', () => {
+  // Explicit ?mode=member wins even if Owner is already logged in
+  assert.equal(resolvePortalMode({ search: '?mode=member', hasOwner: true, hasMember: false }), 'member');
+  assert.equal(resolvePortalMode({ search: '?mode=member', gateMode: 'owner', hasOwner: true, hasMember: true }), 'member');
+
+  // Explicit ?mode=owner wins even if Member session is saved
+  assert.equal(resolvePortalMode({ search: '?mode=owner', hasOwner: false, hasMember: true }), 'owner');
+  assert.equal(resolvePortalMode({ search: '?mode=owner', gateMode: 'member', hasOwner: true, hasMember: true }), 'owner');
+
+  // Explicit ?tab= shortcut opens Owner Command Center
+  assert.equal(resolvePortalMode({ search: '?tab=attendance', hasOwner: true, hasMember: true }), 'owner');
+
+  // Bare / falls back to active session (Owner first, then Member, else Owner gate)
+  assert.equal(resolvePortalMode({ search: '', hasOwner: true, hasMember: true }), 'owner');
+  assert.equal(resolvePortalMode({ search: '', hasOwner: false, hasMember: true }), 'member');
+  assert.equal(resolvePortalMode({ search: '', hasOwner: false, hasMember: false }), 'owner');
 });
 

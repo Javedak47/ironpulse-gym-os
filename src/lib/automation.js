@@ -595,3 +595,25 @@ export async function buildRotatingQrPayload(code, memberId, qrKey, nowMs = Date
   return `IRONPULSE:${cleanCode}:${cleanId}:T${bucket}:${hex}`;
 }
 
+/**
+ * Resolves whether the app must render the Owner portal or the Member portal.
+ * Explicit ?mode=member or ?mode=owner always wins so Owner and Member sessions
+ * never bleed into each other on the same browser.
+ */
+export function resolvePortalMode({ search = '', gateMode = '', hasOwner = false, hasMember = false } = {}) {
+  try {
+    const params = new URLSearchParams(String(search || '').startsWith('?') ? search : `?${search}`);
+    const m = String(params.get('mode') || '').trim().toLowerCase();
+    if (m === 'member') return 'member';
+    if (m === 'owner') return 'owner';
+    if (params.get('tab')) return 'owner';
+  } catch {
+    // Ignore malformed query strings
+  }
+  if (gateMode === 'member') return 'member';
+  if (gateMode === 'owner') return 'owner';
+  if (hasOwner) return 'owner';
+  if (hasMember) return 'member';
+  return 'owner';
+}
+

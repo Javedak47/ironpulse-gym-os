@@ -34,6 +34,13 @@
   ],
   "shortcuts": [
     {
+      "name": "Owner Admin Login",
+      "short_name": "Owner Admin",
+      "description": "Open IronPulse OS Owner Command Center",
+      "url": "/?mode=owner",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
       "name": "Member App Login",
       "short_name": "Member App",
       "description": "Open personal Member Pass, QR, Workout & Diet",

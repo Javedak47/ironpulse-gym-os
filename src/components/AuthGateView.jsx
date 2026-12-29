@@ -17,6 +17,9 @@ import { clearRecaptchaVerifier } from '../firebase.js';
 
 export default function AuthGateView({
   initialMode = 'owner',
+  onModeChange,
+  hasOwnerSession = false,
+  hasMemberSession = false,
   colorScheme = 'light dark',
   onToggleTheme,
   onOwnerSignIn,
@@ -38,6 +41,10 @@ export default function AuthGateView({
   const [ownerMethod, setOwnerMethod] = useState('google'); // 'google' | 'otp'
   const [memberMethod, setMemberMethod] = useState('otp'); // 'otp' | 'id'
   const [memberOtpChannel, setMemberOtpChannel] = useState('sms'); // 'sms' | 'whatsapp'
+
+  useEffect(() => {
+    setMode(initialMode === 'member' ? 'member' : 'owner');
+  }, [initialMode]);
 
   // Owner OTP state
   const [ownerPhone, setOwnerPhone] = useState('');
@@ -78,8 +85,11 @@ export default function AuthGateView({
 
   const handleSwitchMode = (next) => {
     setMode(next);
+    setOwnerOtpSent(false);
+    setMemberOtpSent(false);
     resetMessages();
     clearRecaptchaVerifier();
+    onModeChange?.(next);
   };
 
   // ==================== OWNER OTP HANDLERS ====================
@@ -178,13 +188,13 @@ export default function AuthGateView({
   };
 
   return (
-    <div className="auth-gate">
+    <div className={`auth-gate mode-${mode}`}>
       <div className="auth-gate-top">
         <div className="auth-gate-brand">
           <img src="/images/ironpulse-logo.jpg" alt="IronPulse OS logo" />
           <div>
-            <strong>IRONPULSE OS</strong>
-            <span>Smart Gym &amp; Member Portal</span>
+            <strong>{mode === 'member' ? 'IRONPULSE FITNESS' : 'IRONPULSE OS'}</strong>
+            <span>{mode === 'member' ? 'MY FITNESS MEMBER APP' : 'ADMIN COMMAND CENTER'}</span>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -206,12 +216,37 @@ export default function AuthGateView({
       </div>
 
       <main className="auth-gate-card">
-        <div style={{ textAlign: 'center', marginBlockEnd: 18 }}>
-          <h1 className="auth-gate-title">Apna Login Portal Chunein</h1>
+        <div style={{ textAlign: 'center', marginBlockEnd: 16 }}>
+          <span className={`badge ${mode === 'member' ? 'badge-ok' : 'badge-warn'}`} style={{ marginBlockEnd: 8 }}>
+            {mode === 'member' ? 'Member Personal App' : 'Gym Owner & Staff Console'}
+          </span>
+          <h1 className="auth-gate-title">
+            {mode === 'member' ? 'Member Login' : 'Owner / Staff Login'}
+          </h1>
           <p className="field-hint" style={{ margin: '4px 0 0' }}>
-            Gym Owner / Staff aur Gym Members ke liye alag-alag secure login (Google + Mobile OTP)
+            {mode === 'member'
+              ? 'Apna Entry QR Pass, Workout, Diet Plan, Class Booking aur Receipts kholein'
+              : 'Members, QR Attendance, GST Billing, AI Agent, Automation & Reports manage karein'}
           </p>
         </div>
+
+        {mode === 'member' && hasOwnerSession ? (
+          <div className="auth-banner" role="status" style={{ marginBlockEnd: 12 }}>
+            <span>Is browser mein Owner session active hai.</span>
+            <button type="button" className="btn btn-sm" onClick={() => handleSwitchMode('owner')}>
+              Open Owner Dashboard
+            </button>
+          </div>
+        ) : null}
+
+        {mode === 'owner' && hasMemberSession ? (
+          <div className="auth-banner" role="status" style={{ marginBlockEnd: 12 }}>
+            <span>Is browser mein Member Pass active hai.</span>
+            <button type="button" className="btn btn-sm" onClick={() => handleSwitchMode('member')}>
+              Open Member Pass
+            </button>
+          </div>
+        ) : null}
 
         <div className="auth-role-tabs" role="tablist" aria-label="Login type">
           <button
@@ -222,7 +257,7 @@ export default function AuthGateView({
             onClick={() => handleSwitchMode('owner')}
           >
             <ShieldCheck size={17} aria-hidden="true" />
-            <span>Owner / Staff Login</span>
+            <span>Owner / Staff</span>
           </button>
           <button
             type="button"
@@ -232,7 +267,7 @@ export default function AuthGateView({
             onClick={() => handleSwitchMode('member')}
           >
             <User size={17} aria-hidden="true" />
-            <span>Member Login</span>
+            <span>Member App</span>
           </button>
         </div>
 
