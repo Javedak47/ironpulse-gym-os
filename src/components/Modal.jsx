@@ -72,3 +72,38 @@ export default function Modal({ open, onClose, title, wide = false, children, fo
     </dialog>
   );
 }
+
+export function ConfirmModal({
+  open,
+  title = 'Confirm Karein',
+  message = '',
+  confirmLabel = 'Haan, Continue',
+  cancelLabel = 'Cancel',
+  tone = 'primary',
+  onConfirm,
+  onCancel
+}) {
+  return (
+    <Modal
+      open={Boolean(open)}
+      onClose={() => onCancel?.()}
+      title={title}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={() => onCancel?.()}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={`btn ${tone === 'danger' ? 'btn-danger' : 'btn-primary'}`}
+            onClick={() => onConfirm?.()}
+          >
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
+      <p style={{ margin: 0, whiteSpace: 'pre-line', lineHeight: 1.55 }}>{message}</p>
+    </Modal>
+  );
+}

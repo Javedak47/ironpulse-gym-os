@@ -18,17 +18,26 @@ import {
 import {
   addDaysIsoServer,
   buildAssetLinksJson,
+  deriveMemberQrKey,
   deriveMemberStatusServer,
+  generateNumericOtp,
+  hashOtpCode,
+  maskIndianPhone,
+  normalizeE164India,
   normalizeWaRecipient,
   phoneKey10Server,
   pickAssignedPlan,
+  qrWindowBucket,
   safeEqual,
   signMemberToken,
+  signRotatingQr,
   toIstDateKey,
   todayIsoIST,
   verifyMemberToken,
   verifyMetaSignature,
-  verifyRazorpaySignature
+  verifyOtpHash,
+  verifyRazorpaySignature,
+  verifyRotatingQr
 } from '../server-utils.js';
 
 test('isValidUpiId accepts real VPA handles and rejects malformed values', () => {
@@ -204,6 +213,54 @@ test('deriveMemberStatusServer returns frozen, overdue, expiring, and active acc
   assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '2027-01-06' }, today), 'active');
   assert.equal(deriveMemberStatusServer({ status: 'active', expiryDate: '' }, today), 'active');
   assert.equal(deriveMemberStatusServer(null, today), 'active');
+});
+
+test('OTP helpers normalize Indian numbers, mask digits, generate 6-digit codes, and verify hashes safely', () => {
+  assert.equal(normalizeE164India('9810011223'), '+919810011223');
+  assert.equal(normalizeE164India('098100 11223'), '+919810011223');
+  assert.equal(normalizeE164India('+91 98100-11223'), '+919810011223');
+  assert.equal(normalizeE164India('919810011223'), '+919810011223');
+  assert.equal(normalizeE164India('12345'), '');
+
+  assert.equal(maskIndianPhone('+91 98100-11223'), '+91 ••••••1223');
+  assert.equal(maskIndianPhone('12'), 'your phone');
+
+  const otp = generateNumericOtp(6);
+  assert.match(otp, /^\d{6}$/);
+
+  const salt = 'random-salt-hex';
+  const secret = 'server-hmac-secret';
+  const digest = hashOtpCode(otp, salt, secret);
+  assert.equal(digest.length, 64);
+  assert.equal(verifyOtpHash(otp, salt, digest, secret), true);
+  assert.equal(verifyOtpHash('000000', salt, digest, secret), otp === '000000');
+  assert.equal(verifyOtpHash(otp, 'wrong-salt', digest, secret), false);
+  assert.equal(verifyOtpHash(otp, salt, digest, 'wrong-secret'), false);
+  assert.equal(verifyOtpHash('', salt, digest, secret), false);
+});
+
+test('rotating QR tokens verify within ±1 bucket and reject expired or tampered screenshots', () => {
+  const secret = 'qr-test-secret-123';
+  const now = 1_800_000_000_000;
+  assert.equal(deriveMemberQrKey('mem-1', secret).length, 64);
+  assert.equal(qrWindowBucket(now, 60), Math.floor(now / 60000));
+
+  const signed = signRotatingQr('IP-1001', 'mem-1', secret, now, 60);
+  assert.equal(verifyRotatingQr(signed.token, secret, now, 60).ok, true);
+  assert.equal(verifyRotatingQr(signed.token, secret, now + 55_000, 60).ok, true);
+
+  // Expired (> 1 bucket old)
+  const expired = verifyRotatingQr(signed.token, secret, now + 180_000, 60);
+  assert.equal(expired.ok, false);
+  assert.equal(expired.expired, true);
+
+  // Tampered signature
+  const tampered = verifyRotatingQr(signed.token.replace(/.$/, (c) => (c === 'A' ? 'B' : 'A')), secret, now, 60);
+  assert.equal(tampered.ok, false);
+  assert.equal(tampered.reason, 'invalid_sig');
+
+  // Legacy static QR reported as not_dynamic
+  assert.equal(verifyRotatingQr('IRONPULSE:IP-1001:mem-1', secret, now, 60).dynamic, false);
 });
 
 

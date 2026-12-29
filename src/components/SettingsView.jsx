@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Database, Download, Lock, LogIn, LogOut, Monitor, Moon, Plug, Save, ShieldCheck, Smartphone, Sun, Unlock } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Database, Download, Link2, Lock, LogIn, LogOut, Monitor, Moon, Plug, Save, ShieldCheck, Smartphone, Sun, Unlock } from 'lucide-react';
 import { ROLE_META } from '../lib/rbac.js';
+import { clearRecaptchaVerifier, confirmPhoneOtp, sendLinkPhoneOtp } from '../firebase.js';
 
 export default function SettingsView({
   gym,
@@ -19,12 +20,21 @@ export default function SettingsView({
   onRestoreBackupFile,
   onSaveGym,
   onSignIn,
-  onSignOut
+  onSignOut,
+  onToast
 }) {
   const [form, setForm] = useState(gym || {});
   const [pinInput, setPinInput] = useState('');
   const [unlockPin, setUnlockPin] = useState('');
   const [staffNameInput, setStaffNameInput] = useState(rbacState?.staffName || '');
+  const [linkPhone, setLinkPhone] = useState('');
+  const [linkOtp, setLinkOtp] = useState('');
+  const [linkSent, setLinkSent] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState('');
+  const linkConfirmRef = useRef(null);
+
+  useEffect(() => () => clearRecaptchaVerifier(), []);
 
   useEffect(() => {
     setForm(gym || {});
@@ -262,6 +272,8 @@ export default function SettingsView({
             {[
               { label: 'Gemini AI Agent', on: Boolean(serverCapabilities.aiConfigured), fallback: 'Built-in Hinglish AI active' },
               { label: 'WhatsApp Cloud Auto-Send', on: Boolean(serverCapabilities.whatsappAutoSend), fallback: '1-click wa.me active' },
+              { label: 'WhatsApp Member OTP Login', on: Boolean(serverCapabilities.whatsappOtpConfigured || serverCapabilities.whatsappAutoSend), fallback: 'Needs WHATSAPP_TOKEN / PHONE_ID' },
+              { label: 'WhatsApp Approved Templates', on: Boolean(serverCapabilities.whatsappTemplateConfigured), fallback: 'Optional (24h window)' },
               { label: 'WhatsApp Inbound Webhook', on: Boolean(serverCapabilities.whatsappWebhookConfigured), fallback: 'Needs WHATSAPP_VERIFY_TOKEN' },
               { label: 'Razorpay Payment Links', on: Boolean(serverCapabilities.razorpayConfigured), fallback: 'All-UPI QR active' },
               { label: 'Daily Auto-Cron Scheduler', on: Boolean(serverCapabilities.cronConfigured), fallback: 'Needs CRON_SECRET' },
@@ -338,9 +350,109 @@ export default function SettingsView({
                 </div>
                 <div>
                   <strong style={{ display: 'block', fontSize: '0.92rem' }}>{user.displayName || 'Gym Owner'}</strong>
-                  <span className="field-hint">{user.email}</span>
+                  <span className="field-hint">{user.email || user.phoneNumber || 'Verified Owner'}</span>
+                  {user.phoneNumber ? (
+                    <div style={{ marginBlockStart: 3 }}>
+                      <span className="badge badge-ok">Phone Linked: {user.phoneNumber}</span>
+                    </div>
+                  ) : null}
                 </div>
               </div>
+
+              {!user.phoneNumber ? (
+                <div className="panel" style={{ padding: 12, background: 'var(--surface-2)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <strong style={{ fontSize: '0.86rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Link2 size={15} color="var(--brand)" aria-hidden="true" />
+                    Mobile OTP Login Link Karein
+                  </strong>
+                  <span className="field-hint" style={{ margin: 0 }}>
+                    Apna mobile number is Google account se link karein — phir Google ya Mobile OTP dono se exact same gym data khulega!
+                  </span>
+                  {linkError ? (
+                    <div className="field-hint" role="alert" style={{ color: 'var(--danger)', margin: 0 }}>{linkError}</div>
+                  ) : null}
+                  {!linkSent ? (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        placeholder="10-digit mobile (+91)"
+                        aria-label="Mobile number to link"
+                        value={linkPhone}
+                        onChange={(e) => setLinkPhone(e.target.value)}
+                        style={{ flex: 1, minInlineSize: 150 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={linkBusy || !linkPhone.trim()}
+                        onClick={async () => {
+                          setLinkError('');
+                          setLinkBusy(true);
+                          try {
+                            const res = await sendLinkPhoneOtp(linkPhone.trim(), 'settings-link-recaptcha');
+                            if (res.ok) {
+                              linkConfirmRef.current = res.confirmationResult;
+                              setLinkSent(true);
+                              setLinkOtp('');
+                              onToast?.(`OTP ${res.e164} par bheja gaya!`, 'ok');
+                            } else {
+                              setLinkError(res.error || 'OTP send nahi ho saka.');
+                            }
+                          } finally {
+                            setLinkBusy(false);
+                          }
+                        }}
+                      >
+                        {linkBusy ? 'Sending...' : 'Send OTP'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="6-digit OTP"
+                        aria-label="OTP to confirm phone link"
+                        value={linkOtp}
+                        onChange={(e) => setLinkOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        style={{ flex: 1, minInlineSize: 120 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={linkBusy || linkOtp.length !== 6}
+                        onClick={async () => {
+                          setLinkError('');
+                          setLinkBusy(true);
+                          try {
+                            const res = await confirmPhoneOtp(linkConfirmRef.current, linkOtp);
+                            if (res.ok) {
+                              linkConfirmRef.current = null;
+                              setLinkSent(false);
+                              setLinkOtp('');
+                              setLinkPhone('');
+                              onToast?.('Mobile number Google account se link ho gaya!', 'ok');
+                            } else {
+                              setLinkError(res.error || 'OTP verify nahi ho saka.');
+                            }
+                          } finally {
+                            setLinkBusy(false);
+                          }
+                        }}
+                      >
+                        {linkBusy ? 'Linking...' : 'Verify & Link'}
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => { setLinkSent(false); setLinkOtp(''); setLinkError(''); }}>
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  <div id="settings-link-recaptcha" />
+                </div>
+              ) : null}
+
               <button type="button" className="btn btn-danger" onClick={onSignOut}>
                 <LogOut size={15} aria-hidden="true" /> Sign Out
               </button>

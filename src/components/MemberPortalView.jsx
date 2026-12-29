@@ -24,10 +24,12 @@ import {
   RotateCcw,
   Sun,
   Timer,
+  TrendingUp,
   Utensils
 } from 'lucide-react';
 import {
   addDaysISO,
+  buildRotatingQrPayload,
   buildUpiAppLinks,
   buildUpiUri,
   buildWhatsAppUrl,
@@ -36,9 +38,12 @@ import {
   formatDateShort,
   formatINR,
   formatTimeShort,
+  qrSecondsRemaining,
   toISTDateKey,
   todayISO
 } from '../lib/automation.js';
+import { WeightTrendSvg } from './Charts.jsx';
+import Modal from './Modal.jsx';
 import QrCodeImg from './QrCode.jsx';
 
 function milestoneForStreak(streak = 0, visits = 0) {
@@ -76,10 +81,42 @@ export default function MemberPortalView({
   isAppInstalled = false,
   onInstallApp,
   onToggleTheme,
+  onBookClass,
+  onSubmitFreezeRequest,
   onExit,
   onToast
 }) {
   const [tab, setTab] = useState('home');
+  const [rotatingQr, setRotatingQr] = useState('');
+  const [qrSecsLeft, setQrSecsLeft] = useState(qrSecondsRemaining());
+  const [receiptPay, setReceiptPay] = useState(null);
+  const [bookingClassId, setBookingClassId] = useState('');
+  const [freezeOpen, setFreezeOpen] = useState(false);
+  const [freezeDays, setFreezeDays] = useState(14);
+  const [freezeReason, setFreezeReason] = useState('');
+  const [freezeBusy, setFreezeBusy] = useState(false);
+
+  useEffect(() => {
+    if (!snapshot?.code) return undefined;
+    let cancelled = false;
+    const refreshQr = async () => {
+      const next = await buildRotatingQrPayload(snapshot.code, snapshot.memberId || 'PASS', snapshot.qrKey || '');
+      if (!cancelled) {
+        setRotatingQr(next);
+        setQrSecsLeft(qrSecondsRemaining());
+      }
+    };
+    refreshQr();
+    const id = setInterval(() => {
+      const left = qrSecondsRemaining();
+      setQrSecsLeft(left);
+      if (left >= 59 || left <= 1) refreshQr();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [snapshot?.code, snapshot?.memberId, snapshot?.qrKey]);
 
   useEffect(() => {
     try {
@@ -412,15 +449,43 @@ export default function MemberPortalView({
               <section className="member-card">
                 <h2><Clock size={17} color="var(--brand)" aria-hidden="true" /> Gym Group Classes</h2>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: '0.84rem' }}>
-                  {classesList.slice(0, 4).map((cl, idx) => (
-                    <div key={`${cl.name}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--surface-2)' }}>
-                      <div>
-                        <strong>{cl.name}</strong>
-                        <div className="field-hint">{cl.daySchedule} • {cl.timeSlot}</div>
+                  {classesList.slice(0, 6).map((cl, idx) => {
+                    const spotsLeft = Math.max(0, Number(cl.capacity || 15) - Number(cl.bookedCount || 0));
+                    const canBook = Boolean(onBookClass && cl.id);
+                    const isBusy = bookingClassId === cl.id;
+                    return (
+                      <div key={cl.id || `${cl.name}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '9px 10px', borderRadius: 10, background: 'var(--surface-2)', flexWrap: 'wrap' }}>
+                        <div style={{ minInlineSize: 150, flex: 1 }}>
+                          <strong>{cl.name}</strong>
+                          <div className="field-hint">
+                            {cl.daySchedule} • {cl.timeSlot}{cl.room ? ` • ${cl.room}` : ''}
+                          </div>
+                          <div className="field-hint tabular">
+                            {Number(cl.bookedCount || 0)}/{Number(cl.capacity || 15)} booked ({spotsLeft} left)
+                          </div>
+                        </div>
+                        {canBook ? (
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${cl.isBookedByMe ? '' : 'btn-primary'}`}
+                            disabled={isBusy || (!cl.isBookedByMe && spotsLeft <= 0)}
+                            onClick={async () => {
+                              setBookingClassId(cl.id);
+                              try {
+                                await onBookClass(cl.id, cl.isBookedByMe ? 'cancel' : 'book');
+                              } finally {
+                                setBookingClassId('');
+                              }
+                            }}
+                          >
+                            {isBusy ? '...' : cl.isBookedByMe ? 'Cancel Slot' : spotsLeft <= 0 ? 'Full' : 'Book Slot'}
+                          </button>
+                        ) : (
+                          <span className="badge badge-info">{cl.room || cl.trainerName || 'Open'}</span>
+                        )}
                       </div>
-                      <span className="badge badge-info">{cl.room || cl.trainerName || 'Open'}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </section>
             ) : null}
@@ -452,13 +517,31 @@ export default function MemberPortalView({
                   <div style={{ fontFamily: 'var(--font-display)', fontSize: '1.25rem', fontWeight: 800 }}>
                     {snapshot.gymName || 'IronPulse Fitness Studio'}
                   </div>
-                  <div style={{ fontSize: '0.7rem', opacity: 0.72 }}>GATE ENTRY DIGITAL PASS</div>
+                  <div style={{ fontSize: '0.7rem', opacity: 0.72 }}>
+                    {snapshot.qrKey ? 'DYNAMIC ANTI-SCREENSHOT PASS' : 'GATE ENTRY DIGITAL PASS'}
+                  </div>
                 </div>
               </div>
 
               <div className="id-card-qr" style={{ marginBlock: 4 }}>
-                <QrCodeImg value={`IRONPULSE:${snapshot.code}:${snapshot.memberId || 'PASS'}`} size={196} alt={`${snapshot.name} entry QR pass`} />
+                <QrCodeImg
+                  value={rotatingQr || `IRONPULSE:${snapshot.code}:${snapshot.memberId || 'PASS'}`}
+                  size={196}
+                  alt={`${snapshot.name} entry QR pass`}
+                />
               </div>
+
+              {snapshot.qrKey ? (
+                <div style={{ inlineSize: '100%', maxInlineSize: 220 }} className="no-print">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', opacity: 0.85, marginBlockEnd: 4 }}>
+                    <span>Live Security QR</span>
+                    <strong className="tabular">Refreshes in {qrSecsLeft}s</strong>
+                  </div>
+                  <div className="member-progress-track" style={{ blockSize: 5 }}>
+                    <div className="member-progress-fill" style={{ inlineSize: `${Math.max(4, Math.round((qrSecsLeft / 60) * 100))}%` }} />
+                  </div>
+                </div>
+              ) : null}
 
               <div>
                 <h1 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 800 }}>{snapshot.name}</h1>
@@ -624,6 +707,28 @@ export default function MemberPortalView({
                 </p>
               )}
             </section>
+
+            <section className="member-card">
+              <h2><TrendingUp size={18} color="var(--ok)" aria-hidden="true" /> Mera Weight &amp; Progress Trend</h2>
+              {Array.isArray(snapshot.progressLogs) && snapshot.progressLogs.length > 0 ? (
+                <>
+                  <WeightTrendSvg logs={snapshot.progressLogs} />
+                  <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: '0.82rem', marginBlockStart: 8 }}>
+                    <span>
+                      Latest: <strong className="tabular">{snapshot.progressLogs[snapshot.progressLogs.length - 1].weightKg} kg</strong>
+                      {snapshot.progressLogs[snapshot.progressLogs.length - 1].bodyFatPct !== null
+                        ? <> • Body Fat: <strong className="tabular">{snapshot.progressLogs[snapshot.progressLogs.length - 1].bodyFatPct}%</strong></>
+                        : null}
+                    </span>
+                    <span className="field-hint">{snapshot.progressLogs.length} measurements logged</span>
+                  </div>
+                </>
+              ) : (
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Coach/Reception se apna weekly weight &amp; measurement log karwayein — yahan live trend graph dikhega!
+                </p>
+              )}
+            </section>
           </>
         ) : null}
 
@@ -756,18 +861,28 @@ export default function MemberPortalView({
               {recentPayments.length ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: '0.84rem' }}>
                   {recentPayments.map((p, idx) => (
-                    <div key={`${p.invoiceNo}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 10px', borderRadius: 10, background: 'var(--surface-2)' }}>
-                      <div>
+                    <div key={`${p.invoiceNo}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--surface-2)', flexWrap: 'wrap' }}>
+                      <div style={{ minInlineSize: 130, flex: 1 }}>
                         <strong className="tabular">{p.invoiceNo}</strong>
                         <div className="field-hint">{p.planName} • {formatDateShort(p.paidDate)}</div>
                       </div>
-                      <div style={{ textAlign: 'end' }}>
-                        <strong className="tabular">{formatINR(p.totalAmount)}</strong>
-                        <div>
-                          <span className={`badge ${p.status === 'paid' ? 'badge-ok' : p.status === 'refunded' ? 'badge-danger' : 'badge-warn'}`}>
-                            {p.status}
-                          </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ textAlign: 'end' }}>
+                          <strong className="tabular">{formatINR(p.totalAmount)}</strong>
+                          <div>
+                            <span className={`badge ${p.status === 'paid' ? 'badge-ok' : p.status === 'refunded' ? 'badge-danger' : 'badge-warn'}`}>
+                              {p.status}
+                            </span>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          aria-label={`Receipt print ${p.invoiceNo}`}
+                          onClick={() => setReceiptPay(p)}
+                        >
+                          <Printer size={13} aria-hidden="true" /> PDF
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -776,6 +891,25 @@ export default function MemberPortalView({
                 <p className="field-hint" style={{ margin: 0 }}>Abhi koi payment receipt available nahi hai.</p>
               )}
             </section>
+
+            {Array.isArray(snapshot.recentRequests) && snapshot.recentRequests.length > 0 ? (
+              <section className="member-card">
+                <h2><Pause size={17} color="var(--warn)" aria-hidden="true" /> Meri Freeze Requests</h2>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: '0.84rem' }}>
+                  {snapshot.recentRequests.map((r) => (
+                    <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '8px 10px', borderRadius: 10, background: 'var(--surface-2)' }}>
+                      <div>
+                        <strong>{r.days} days freeze</strong>
+                        <div className="field-hint">{r.reason}</div>
+                      </div>
+                      <span className={`badge ${r.status === 'approved' ? 'badge-ok' : r.status === 'rejected' ? 'badge-danger' : 'badge-warn'}`}>
+                        {r.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
 
             <section className="member-card">
               <h2><MapPin size={17} color="var(--brand)" aria-hidden="true" /> Gym Details &amp; Timings</h2>
@@ -796,7 +930,11 @@ export default function MemberPortalView({
                     <MessageCircle size={14} aria-hidden="true" /> WhatsApp Gym
                   </a>
                 ) : null}
-                {freezeWaUrl && snapshot.status !== 'frozen' ? (
+                {onSubmitFreezeRequest && snapshot.status !== 'frozen' ? (
+                  <button type="button" className="btn btn-sm" onClick={() => setFreezeOpen(true)}>
+                    <Pause size={14} aria-hidden="true" /> Request Freeze
+                  </button>
+                ) : freezeWaUrl && snapshot.status !== 'frozen' ? (
                   <a className="btn btn-sm" href={freezeWaUrl} target="_blank" rel="noopener noreferrer">
                     <Pause size={14} aria-hidden="true" /> Request Freeze
                   </a>
@@ -811,6 +949,120 @@ export default function MemberPortalView({
           </>
         ) : null}
       </main>
+
+      <Modal
+        open={Boolean(receiptPay)}
+        onClose={() => setReceiptPay(null)}
+        title="GST Tax Receipt"
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => setReceiptPay(null)}>Close</button>
+            <button type="button" className="btn btn-primary" onClick={() => window.print()}>
+              <Printer size={14} aria-hidden="true" /> Print / Save PDF
+            </button>
+          </>
+        }
+      >
+        {receiptPay ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: '0.9rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div>
+                <strong style={{ fontSize: '1.05rem' }}>{snapshot.gymName}</strong>
+                <div className="field-hint">{snapshot.gymAddress || snapshot.gymCity || ''}</div>
+                {snapshot.gymGstin ? <div className="field-hint tabular">GSTIN: {snapshot.gymGstin}</div> : null}
+              </div>
+              <div style={{ textAlign: 'end' }}>
+                <strong className="tabular">{receiptPay.invoiceNo}</strong>
+                <div className="field-hint">{formatDateShort(receiptPay.paidDate)}</div>
+              </div>
+            </div>
+            <hr style={{ border: 'none', borderBlockStart: '1px solid var(--border)' }} />
+            <div>
+              <strong>Billed To:</strong> {snapshot.name} ({snapshot.code})
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span>{receiptPay.planName}</span>
+              <span className="tabular">{formatINR(receiptPay.baseAmount || receiptPay.totalAmount)}</span>
+            </div>
+            {Number(receiptPay.discount || 0) > 0 ? (
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ok)' }}>
+                <span>Discount</span>
+                <span className="tabular">−{formatINR(receiptPay.discount)}</span>
+              </div>
+            ) : null}
+            {Number(receiptPay.gstAmount || 0) > 0 ? (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span>GST ({receiptPay.gstRate || 18}%)</span>
+                <span className="tabular">{formatINR(receiptPay.gstAmount)}</span>
+              </div>
+            ) : null}
+            <hr style={{ border: 'none', borderBlockStart: '1px solid var(--border)' }} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.08rem', fontWeight: 800 }}>
+              <span>Total Paid</span>
+              <span className="tabular">{formatINR(receiptPay.totalAmount)}</span>
+            </div>
+            <div className="field-hint">
+              Mode: <strong style={{ textTransform: 'uppercase' }}>{receiptPay.method || 'UPI'}</strong> • Status: <strong>{receiptPay.status}</strong>
+              {receiptPay.reference ? <> • Ref: <span className="tabular">{receiptPay.reference}</span></> : null}
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={freezeOpen}
+        onClose={() => setFreezeOpen(false)}
+        title="Membership Freeze Request"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!onSubmitFreezeRequest || !freezeReason.trim()) return;
+            setFreezeBusy(true);
+            try {
+              const ok = await onSubmitFreezeRequest(Number(freezeDays), freezeReason.trim());
+              if (ok) {
+                setFreezeOpen(false);
+                setFreezeReason('');
+              }
+            } finally {
+              setFreezeBusy(false);
+            }
+          }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+        >
+          <p className="field-hint" style={{ margin: 0 }}>
+            Yeh request seedhe Gym Owner ke dashboard par Approval Queue mein jayegi.
+          </p>
+          <div className="field">
+            <label htmlFor="mp-freeze-days">Kitne din freeze chahiye?</label>
+            <select id="mp-freeze-days" value={freezeDays} onChange={(e) => setFreezeDays(Number(e.target.value))}>
+              <option value={7}>7 days</option>
+              <option value={14}>14 days</option>
+              <option value={30}>30 days</option>
+              <option value={45}>45 days</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="mp-freeze-reason">Reason *</label>
+            <input
+              id="mp-freeze-reason"
+              type="text"
+              required
+              maxLength={200}
+              placeholder="e.g. Out of town travel / Injury rest"
+              value={freezeReason}
+              onChange={(e) => setFreezeReason(e.target.value)}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <button type="button" className="btn" onClick={() => setFreezeOpen(false)}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={freezeBusy || !freezeReason.trim()}>
+              {freezeBusy ? 'Sending...' : 'Send Request'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <nav className="member-app-nav no-print" aria-label="Member portal navigation">
         <div className="member-app-nav-inner">

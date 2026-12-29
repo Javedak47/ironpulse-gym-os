@@ -537,3 +537,61 @@ export function buildCampaignLogs({ campaignName, recipients = [], template, gym
     .filter((log) => log.message.length > 0);
 }
 
+/**
+ * Parses both static ID cards (IRONPULSE:CODE:ID) and 60s rotating Member App QRs
+ * (IRONPULSE:CODE:ID:T<bucket>:<sig>). Rejects stale rotating QR screenshots (> ±1 bucket).
+ */
+export function parseAttendanceQr(rawValue, nowMs = Date.now(), stepSec = 60) {
+  const raw = String(rawValue || '').trim();
+  if (!raw) return { cleaned: '', dynamic: false, expired: false, sig: '' };
+  const dynMatch = /^IRONPULSE:([^:]+):([^:]+):T(\d+):([A-Z0-9]{8,16})$/i.exec(raw);
+  if (dynMatch) {
+    const [, code, memberId, bucketStr, sig] = dynMatch;
+    const bucket = Number(bucketStr);
+    const nowBucket = Math.floor(nowMs / (Math.max(15, Number(stepSec) || 60) * 1000));
+    const expired = !Number.isFinite(bucket) || Math.abs(nowBucket - bucket) > 1;
+    return {
+      raw,
+      cleaned: code.trim(),
+      memberId: memberId.trim(),
+      bucket,
+      sig: sig.toUpperCase(),
+      dynamic: true,
+      expired
+    };
+  }
+  const staticMatch = /^IRONPULSE:([^:]+)/i.exec(raw);
+  return {
+    raw,
+    cleaned: (staticMatch ? staticMatch[1] : raw).trim(),
+    dynamic: false,
+    expired: false,
+    sig: ''
+  };
+}
+
+export function qrSecondsRemaining(nowMs = Date.now(), stepSec = 60) {
+  const s = Math.max(15, Number(stepSec) || 60);
+  return s - Math.floor((nowMs / 1000) % s);
+}
+
+export async function buildRotatingQrPayload(code, memberId, qrKey, nowMs = Date.now(), stepSec = 60) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const cleanId = String(memberId || '').trim() || 'PASS';
+  const bucket = Math.floor(nowMs / (Math.max(15, Number(stepSec) || 60) * 1000));
+  if (!qrKey || typeof globalThis.crypto?.subtle === 'undefined') {
+    return `IRONPULSE:${cleanCode}:${cleanId}`;
+  }
+  const enc = new TextEncoder();
+  const key = await globalThis.crypto.subtle.importKey(
+    'raw',
+    enc.encode(qrKey),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await globalThis.crypto.subtle.sign('HMAC', key, enc.encode(`${cleanCode}:${cleanId}:${bucket}`));
+  const hex = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 10).toUpperCase();
+  return `IRONPULSE:${cleanCode}:${cleanId}:T${bucket}:${hex}`;
+}
+

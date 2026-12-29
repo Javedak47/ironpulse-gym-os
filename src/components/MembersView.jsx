@@ -688,6 +688,7 @@ export default function MembersView({
               gymName: gym?.name || 'IronPulse Fitness Studio',
               gymPhone: gym?.phone || gym?.whatsapp || '',
               gymWhatsapp: gym?.whatsapp || gym?.phone || '',
+              gymGstin: gym?.gstin || '',
               gymAddress: gym?.address || '',
               gymCity: gym?.city || '',
               openTime: gym?.openTime || '05:30',

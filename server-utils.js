@@ -176,4 +176,95 @@ export function pickAssignedPlan(plans = [], memberName = '', memberCode = '') {
   return list.find((p) => !String(p.assignedTo || '').trim()) || null;
 }
 
+/**
+ * Normalizes an Indian mobile number (10 digits, 0-prefixed, 91-prefixed, or +91) to E.164 (+91XXXXXXXXXX).
+ */
+export function normalizeE164India(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `+91${digits.slice(1)}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+  if (digits.length >= 11 && digits.length <= 15 && String(rawPhone || '').trim().startsWith('+')) {
+    return `+${digits}`;
+  }
+  return '';
+}
+
+export function maskIndianPhone(rawPhone) {
+  const key = phoneKey10Server(rawPhone);
+  if (key.length < 4) return 'your phone';
+  return `+91 ••••••${key.slice(-4)}`;
+}
+
+export function generateNumericOtp(digits = 6) {
+  const len = Math.max(4, Math.min(8, Math.floor(Number(digits) || 6)));
+  const max = 10 ** len;
+  return String(crypto.randomInt(0, max)).padStart(len, '0');
+}
+
+export function hashOtpCode(code, salt, secret) {
+  if (!code || !salt || !secret) return '';
+  return crypto.createHmac('sha256', String(secret)).update(`${salt}:${String(code).trim()}`).digest('hex');
+}
+
+export function verifyOtpHash(code, salt, expectedHash, secret) {
+  const actual = hashOtpCode(code, salt, secret);
+  if (!actual || !expectedHash) return false;
+  return safeEqual(actual, expectedHash);
+}
+
+/**
+ * Generates and verifies 60-second rotating anti-screenshot Entry QR payloads.
+ * Format: IRONPULSE:<CODE>:<MEMBER_ID>:T<bucket>:<sig10>
+ */
+export function qrWindowBucket(nowMs = Date.now(), stepSec = 60) {
+  return Math.floor(nowMs / (Math.max(15, Number(stepSec) || 60) * 1000));
+}
+
+export function deriveMemberQrKey(memberId, secret) {
+  if (!memberId || !secret) return '';
+  return crypto.createHmac('sha256', String(secret)).update(`qr:${memberId}`).digest('hex');
+}
+
+export function signRotatingQr(code, memberId, secret, nowMs = Date.now(), stepSec = 60) {
+  const cleanCode = String(code || '').trim().toUpperCase();
+  const cleanId = String(memberId || '').trim();
+  const bucket = qrWindowBucket(nowMs, stepSec);
+  const key = deriveMemberQrKey(cleanId, secret);
+  const sig = crypto
+    .createHmac('sha256', key || String(secret || 'ip'))
+    .update(`${cleanCode}:${cleanId}:${bucket}`)
+    .digest('hex')
+    .slice(0, 10)
+    .toUpperCase();
+  return {
+    token: `IRONPULSE:${cleanCode}:${cleanId}:T${bucket}:${sig}`,
+    bucket,
+    expiresInSec: stepSec - Math.floor((nowMs / 1000) % stepSec)
+  };
+}
+
+export function verifyRotatingQr(rawQr, secret, nowMs = Date.now(), stepSec = 60) {
+  const m = /^IRONPULSE:([^:]+):([^:]+):T(\d+):([A-F0-9]{8,16})$/i.exec(String(rawQr || '').trim());
+  if (!m) return { ok: false, dynamic: false, reason: 'not_dynamic' };
+  const [, code, memberId, bucketStr, sig] = m;
+  const bucket = Number(bucketStr);
+  const nowBucket = qrWindowBucket(nowMs, stepSec);
+  if (!Number.isFinite(bucket) || Math.abs(nowBucket - bucket) > 1) {
+    return { ok: false, dynamic: true, expired: true, code: code.toUpperCase(), memberId, reason: 'expired' };
+  }
+  const key = deriveMemberQrKey(memberId, secret);
+  const expected = crypto
+    .createHmac('sha256', key || String(secret || 'ip'))
+    .update(`${code.toUpperCase()}:${memberId}:${bucket}`)
+    .digest('hex')
+    .slice(0, 10)
+    .toUpperCase();
+  if (!safeEqual(sig.toUpperCase(), expected)) {
+    return { ok: false, dynamic: true, expired: false, code: code.toUpperCase(), memberId, reason: 'invalid_sig' };
+  }
+  return { ok: true, dynamic: true, code: code.toUpperCase(), memberId, bucket };
+}
+
 

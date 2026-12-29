@@ -38,11 +38,13 @@ import {
 import {
   OperationType,
   auth,
+  confirmPhoneOtp,
   db,
   getAuthHeaderToken,
   getStandaloneUrl,
   handleFirestoreError,
   isEmbeddedPreview,
+  sendPhoneOtp,
   signInWithGoogle,
   signOutUser
 } from './firebase.js';
@@ -93,7 +95,7 @@ import ReportsView from './components/ReportsView.jsx';
 import MemberPortalView from './components/MemberPortalView.jsx';
 import PublicAgentView from './components/PublicAgentView.jsx';
 import SettingsView from './components/SettingsView.jsx';
-import Modal from './components/Modal.jsx';
+import Modal, { ConfirmModal } from './components/Modal.jsx';
 import AuthGateView from './components/AuthGateView.jsx';
 
 const DEFAULT_GYM = {
@@ -265,6 +267,29 @@ export default function App() {
   );
 
   const drawerRef = useRef(null);
+  const ownerOtpConfirmRef = useRef(null);
+  const memberOtpConfirmRef = useRef(null);
+  const memberPhoneAuthInFlightRef = useRef(false);
+  const confirmResolveRef = useRef(null);
+  const [confirmState, setConfirmState] = useState(null);
+  const [memberRequests, setMemberRequests] = useState([]);
+
+  const askConfirm = useCallback(({ title = 'Confirm Karein', message = '', confirmLabel = 'Haan, Continue', cancelLabel = 'Cancel', tone = 'primary' }) => {
+    return new Promise((resolve) => {
+      if (confirmResolveRef.current) {
+        confirmResolveRef.current(false);
+      }
+      confirmResolveRef.current = resolve;
+      setConfirmState({ title, message, confirmLabel, cancelLabel, tone });
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((accepted) => {
+    const fn = confirmResolveRef.current;
+    confirmResolveRef.current = null;
+    setConfirmState(null);
+    fn?.(Boolean(accepted));
+  }, []);
 
   const toast = useCallback((text, type = 'ok') => {
     const id = Date.now() + Math.random();
@@ -310,6 +335,9 @@ export default function App() {
     };
 
     const stopAuth = onAuthStateChanged(auth, (currentUser) => {
+      if (currentUser && memberPhoneAuthInFlightRef.current) {
+        return;
+      }
       clearSubs();
       setUser(currentUser);
       setAuthReady(true);
@@ -555,7 +583,13 @@ export default function App() {
       }
       const u = await requireAuth();
       if (!u) return false;
-      if (!window.confirm(`Kya aap "${label}" delete karna chahte hain?`)) return false;
+      const ok = await askConfirm({
+        title: 'Delete Record',
+        message: `Kya aap "${label}" delete karna chahte hain? Yeh action undo nahi hoga.`,
+        confirmLabel: 'Haan, Delete Karein',
+        tone: 'danger'
+      });
+      if (!ok) return false;
       try {
         await deleteDoc(doc(db, colName, item.id));
         toast(`${label} delete ho gaya.`, 'ok');
@@ -566,7 +600,7 @@ export default function App() {
         return false;
       }
     },
-    [activeRole, requireAuth, toast]
+    [activeRole, askConfirm, requireAuth, toast]
   );
 
   const handleSendWhatsAppViaApi = useCallback(
@@ -725,7 +759,13 @@ export default function App() {
       return false;
     }
     const label = nextStatus === 'refunded' ? `Invoice ${payment.invoiceNo} REFUND` : `Invoice ${payment.invoiceNo} PAID`;
-    if (!window.confirm(`Kya aap ${label} mark karna chahte hain?`)) return false;
+    const ok = await askConfirm({
+      title: 'Payment Status Update',
+      message: `Kya aap ${label} mark karna chahte hain?`,
+      confirmLabel: nextStatus === 'refunded' ? 'Haan, Refund Mark Karein' : 'Haan, Paid Mark Karein',
+      tone: nextStatus === 'refunded' ? 'danger' : 'primary'
+    });
+    if (!ok) return false;
     const u = await requireAuth();
     if (!u) return false;
     try {
@@ -816,8 +856,16 @@ export default function App() {
     if (info?.frozenOn && /^\d{4}-\d{2}-\d{2}$/.test(info.frozenOn)) {
       const diffMs = new Date(`${today}T00:00:00.000Z`).getTime() - new Date(`${info.frozenOn}T00:00:00.000Z`).getTime();
       pausedDays = Math.max(0, Math.round(diffMs / 86400000));
-      if (pausedDays > 0 && window.confirm(`${m.name} ${pausedDays} din frozen rahe. Kya expiry date +${pausedDays} din extend karein?`)) {
-        nextExpiry = addDaysISO(m.expiryDate && m.expiryDate > today ? m.expiryDate : today, pausedDays);
+      if (pausedDays > 0) {
+        const extendOk = await askConfirm({
+          title: 'Expiry Date Extend Karein?',
+          message: `${m.name} ${pausedDays} din frozen rahe. Kya expiry date +${pausedDays} din extend karein?`,
+          confirmLabel: `Haan, +${pausedDays}d Extend`,
+          cancelLabel: 'Nahi, Same Rakhein'
+        });
+        if (extendOk) {
+          nextExpiry = addDaysISO(m.expiryDate && m.expiryDate > today ? m.expiryDate : today, pausedDays);
+        }
       }
     }
     const ok = await saveDoc(
@@ -886,9 +934,11 @@ export default function App() {
       .filter((k) => Array.isArray(res.backup.collections[k]) && res.backup.collections[k].length > 0)
       .map((k) => `${k}: ${res.backup.collections[k].length}`)
       .join(', ');
-    const confirmed = window.confirm(
-      `Backup "${res.backup.gymName}" se missing records restore karein?\n\nExisting IDs aur audit collections (payments/attendance/logs) safe rahenge — unhe overwrite nahi kiya jayega.\n${colSummary || 'Sirf gym profile update hogi.'}`
-    );
+    const confirmed = await askConfirm({
+      title: 'Restore Gym Backup',
+      message: `Backup "${res.backup.gymName}" se missing records restore karein?\n\nExisting IDs aur audit collections (payments/attendance/logs) safe rahenge — unhe overwrite nahi kiya jayega.\n${colSummary || 'Sirf gym profile update hogi.'}`,
+      confirmLabel: 'Haan, Restore Karein'
+    });
     if (!confirmed) return;
 
     const ops = [];
@@ -1167,11 +1217,15 @@ export default function App() {
       return;
     }
     const safeStatus = status === 'dismissed' ? 'dismissed' : 'sent';
-    const confirmed = window.confirm(
-      safeStatus === 'sent'
-        ? `${targets.length} queued messages ko "Sent" mark karein?`
-        : `${targets.length} queued messages ko "Skipped/Dismissed" mark karein?`
-    );
+    const confirmed = await askConfirm({
+      title: 'Bulk Outbox Update',
+      message:
+        safeStatus === 'sent'
+          ? `${targets.length} queued messages ko "Sent" mark karein?`
+          : `${targets.length} queued messages ko "Skipped/Dismissed" mark karein?`,
+      confirmLabel: safeStatus === 'sent' ? 'Haan, Mark All Sent' : 'Haan, Skip All',
+      tone: safeStatus === 'dismissed' ? 'danger' : 'primary'
+    });
     if (!confirmed) return;
     const nowIso = new Date().toISOString();
     try {
@@ -1457,6 +1511,112 @@ export default function App() {
     }
   };
 
+  const persistMemberSession = (token, snapshot) => {
+    const nextSession = { token, snapshot };
+    setMemberSession(nextSession);
+    try {
+      localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(nextSession));
+    } catch {
+      // Ignore storage errors
+    }
+    toast(`Swagat hai, ${snapshot.name}!`, 'ok');
+  };
+
+  const handleOwnerSendOtp = async (phone, containerId) => {
+    memberPhoneAuthInFlightRef.current = false;
+    const res = await sendPhoneOtp(phone, containerId);
+    if (res.ok) {
+      ownerOtpConfirmRef.current = res.confirmationResult;
+      return { ok: true, e164: res.e164 };
+    }
+    ownerOtpConfirmRef.current = null;
+    return res;
+  };
+
+  const handleOwnerVerifyOtp = async (otp) => {
+    memberPhoneAuthInFlightRef.current = false;
+    const res = await confirmPhoneOtp(ownerOtpConfirmRef.current, otp);
+    if (!res.ok) return res;
+    ownerOtpConfirmRef.current = null;
+    toast('Mobile OTP login successful!', 'ok');
+    return { ok: true };
+  };
+
+  const handleMemberSendSmsOtp = async (phone, containerId) => {
+    const res = await sendPhoneOtp(phone, containerId);
+    if (res.ok) {
+      memberOtpConfirmRef.current = res.confirmationResult;
+      return { ok: true, e164: res.e164, cooldownSec: 45 };
+    }
+    memberOtpConfirmRef.current = null;
+    return res;
+  };
+
+  const handleMemberVerifySmsOtp = async (otp, memberCode = '') => {
+    memberPhoneAuthInFlightRef.current = true;
+    try {
+      const res = await confirmPhoneOtp(memberOtpConfirmRef.current, otp);
+      if (!res.ok) return res;
+      memberOtpConfirmRef.current = null;
+      const resp = await fetch('/api/member/login-firebase', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: res.idToken, memberCode })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.snapshot || !data?.token) {
+        return { ok: false, error: data?.error || 'Is mobile number se member account nahi mila.' };
+      }
+      persistMemberSession(data.token, data.snapshot);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Server se connect nahi hua. Internet check karke dobara try karein.' };
+    } finally {
+      // Sign out temporary Firebase Phone Auth user so Member mode never leaks into Owner mode
+      try {
+        await signOutUser();
+      } catch {
+        // Ignore signOut errors
+      }
+      memberPhoneAuthInFlightRef.current = false;
+    }
+  };
+
+  const handleMemberSendWaOtp = async (phone, memberCode = '') => {
+    try {
+      const resp = await fetch('/api/member/otp/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, memberCode })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.ok) {
+        return { ok: false, error: data?.error || 'WhatsApp OTP send nahi ho saka.' };
+      }
+      return data;
+    } catch {
+      return { ok: false, error: 'Server se connect nahi hua. Internet check karke dobara try karein.' };
+    }
+  };
+
+  const handleMemberVerifyWaOtp = async (phone, otp, memberCode = '') => {
+    try {
+      const resp = await fetch('/api/member/otp/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, otp, memberCode })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.snapshot || !data?.token) {
+        return { ok: false, error: data?.error || 'OTP verify nahi ho saka.' };
+      }
+      persistMemberSession(data.token, data.snapshot);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Server se connect nahi hua. Internet check karke dobara try karein.' };
+    }
+  };
+
   const handleMemberLogout = () => {
     try {
       localStorage.removeItem('ironpulse_member_session_v1');
@@ -1466,6 +1626,158 @@ export default function App() {
     setMemberSession(null);
     setGateMode('member');
     toast('Member logout ho gaya.', 'ok');
+  };
+
+  const fetchMemberRequests = useCallback(async () => {
+    try {
+      const token = await getAuthHeaderToken();
+      if (!token) {
+        setMemberRequests([]);
+        return;
+      }
+      const resp = await fetch('/api/owner/member-requests', {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => ({}));
+      if (Array.isArray(data?.requests)) {
+        setMemberRequests(data.requests);
+      }
+    } catch {
+      // Ignore transient network errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user?.uid) {
+      setMemberRequests([]);
+      return;
+    }
+    fetchMemberRequests();
+  }, [user?.uid, fetchMemberRequests]);
+
+  const handleDecideMemberRequest = async (reqItem, decision) => {
+    const ok = await askConfirm({
+      title: decision === 'approved' ? 'Freeze Request Approve Karein?' : 'Request Reject Karein?',
+      message:
+        decision === 'approved'
+          ? `${reqItem.memberName} (${reqItem.memberCode}) ko ${reqItem.days} days freeze approve karein? Unka status turant FROZEN ho jayega.`
+          : `${reqItem.memberName} ki freeze request reject karein?`,
+      confirmLabel: decision === 'approved' ? 'Haan, Approve & Freeze' : 'Haan, Reject',
+      tone: decision === 'rejected' ? 'danger' : 'primary'
+    });
+    if (!ok) return;
+    try {
+      const token = await getAuthHeaderToken();
+      if (!token) return;
+      const resp = await fetch(`/api/owner/member-requests/${encodeURIComponent(reqItem.id)}/decide`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ decision })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        toast(data?.error || 'Decision save nahi ho saka.', 'err');
+        return;
+      }
+      setMemberRequests((prev) =>
+        prev.map((r) => (r.id === reqItem.id ? { ...r, status: decision } : r))
+      );
+      if (decision === 'approved' && reqItem.memberId) {
+        const meta = loadFreezeMeta();
+        meta[reqItem.memberId] = { frozenOn: todayISO() };
+        saveFreezeMeta(meta);
+      }
+      toast(
+        decision === 'approved'
+          ? `${reqItem.memberName} freeze approve ho gaya!`
+          : `${reqItem.memberName} ki request reject ho gayi.`,
+        'ok'
+      );
+    } catch {
+      toast('Server se connect nahi hua.', 'err');
+    }
+  };
+
+  const handleVerifyDynamicQr = async (qrValue) => {
+    try {
+      const token = await getAuthHeaderToken();
+      if (!token) return { ok: true }; // Offline fallback already verified bucket window client-side
+      const resp = await fetch('/api/attendance/verify-qr', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ qrValue })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return { ok: false, error: data?.error || 'Invalid QR signature.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: true }; // Offline grace: client bucket check already ran
+    }
+  };
+
+  const handleMemberBookClass = async (classId, action) => {
+    if (!memberSession?.token) return false;
+    try {
+      const resp = await fetch('/api/member/class-booking', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberSession.token}`
+        },
+        body: JSON.stringify({ classId, action })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.snapshot) {
+        toast(data?.error || 'Class booking update nahi ho saki.', 'err');
+        return false;
+      }
+      persistMemberSession(memberSession.token, data.snapshot);
+      toast(action === 'cancel' ? 'Class booking cancel ho gayi.' : 'Class slot book ho gaya!', 'ok');
+      return true;
+    } catch {
+      toast('Internet check karke dobara try karein.', 'err');
+      return false;
+    }
+  };
+
+  const handleMemberFreezeRequest = async (days, reason) => {
+    if (!memberSession?.token) return false;
+    try {
+      const resp = await fetch('/api/member/freeze-request', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberSession.token}`
+        },
+        body: JSON.stringify({ days, reason })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.snapshot) {
+        toast(data?.error || 'Freeze request send nahi ho saki.', 'err');
+        return false;
+      }
+      const nextSession = { token: memberSession.token, snapshot: data.snapshot };
+      setMemberSession(nextSession);
+      try {
+        localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(nextSession));
+      } catch {
+        // Ignore storage errors
+      }
+      toast('Freeze request Gym Owner ko bhej di gayi hai!', 'ok');
+      return true;
+    } catch {
+      toast('Internet check karke dobara try karein.', 'err');
+      return false;
+    }
   };
 
   if (publicAgentSnapshot) {
@@ -1525,6 +1837,8 @@ export default function App() {
           isAppInstalled={isAppInstalled}
           onInstallApp={handleInstallApp}
           onToggleTheme={toggleQuickTheme}
+          onBookClass={handleMemberBookClass}
+          onSubmitFreezeRequest={handleMemberFreezeRequest}
           onToast={toast}
           onExit={handleMemberLogout}
         />
@@ -1559,7 +1873,14 @@ export default function App() {
           colorScheme={colorScheme}
           onToggleTheme={toggleQuickTheme}
           onOwnerSignIn={handleSignIn}
+          onOwnerSendOtp={handleOwnerSendOtp}
+          onOwnerVerifyOtp={handleOwnerVerifyOtp}
           onMemberLogin={handleMemberLogin}
+          onMemberSendSmsOtp={handleMemberSendSmsOtp}
+          onMemberVerifySmsOtp={handleMemberVerifySmsOtp}
+          onMemberSendWaOtp={handleMemberSendWaOtp}
+          onMemberVerifyWaOtp={handleMemberVerifyWaOtp}
+          whatsappOtpConfigured={Boolean(serverCapabilities.whatsappOtpConfigured || serverCapabilities.whatsappAutoSend)}
           canInstallApp={Boolean(installPrompt)}
           isAppInstalled={isAppInstalled}
           onInstallApp={handleInstallApp}
@@ -1832,6 +2153,8 @@ export default function App() {
               }}
               onFetchServerDigest={handleFetchServerDigest}
               serverDigest={serverDigest}
+              memberRequests={memberRequests}
+              onDecideMemberRequest={handleDecideMemberRequest}
               isSignedIn={Boolean(user)}
             />
           ) : null}
@@ -1865,6 +2188,7 @@ export default function App() {
               attendance={activeData.attendance}
               onRecordCheckIn={handleRecordCheckIn}
               onRecordCheckOut={handleRecordCheckOut}
+              onVerifyDynamicQr={handleVerifyDynamicQr}
               onNavigate={navigate}
             />
           ) : null}
@@ -2033,6 +2357,7 @@ export default function App() {
                 setGateMode('owner');
                 toast('Sign out ho gaye.', 'ok');
               }}
+              onToast={toast}
             />
           ) : null}
         </main>
@@ -2168,6 +2493,17 @@ export default function App() {
             : null}
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(confirmState)}
+        title={confirmState?.title}
+        message={confirmState?.message}
+        confirmLabel={confirmState?.confirmLabel}
+        cancelLabel={confirmState?.cancelLabel}
+        tone={confirmState?.tone}
+        onConfirm={() => resolveConfirm(true)}
+        onCancel={() => resolveConfirm(false)}
+      />
 
       <div className="toast-region" aria-live="polite" aria-atomic="true">
         {toasts.map((t) => (

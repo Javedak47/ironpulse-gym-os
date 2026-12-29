@@ -5,6 +5,7 @@ import {
   addDaysISO,
   buildCampaignLogs,
   buildCsvString,
+  buildRotatingQrPayload,
   buildUpiUri,
   buildWhatsAppUrl,
   calculateMetrics,
@@ -19,6 +20,8 @@ import {
   nextInvoiceNo,
   nextMemberCode,
   normalizeIndianPhone,
+  parseAttendanceQr,
+  qrSecondsRemaining,
   toISTDateKey,
   todayISO
 } from '../src/lib/automation.js';
@@ -277,5 +280,35 @@ test('isCollectedPayment counts only paid/partial and STARTER_AUTOMATION_RULES a
     assert.equal(r.enabled, true);
     assert.ok(r.template && r.template.length <= 1000);
   }
+});
+
+test('parseAttendanceQr handles static cards and rejects stale rotating QRs while buildRotatingQrPayload matches server HMAC', async () => {
+  const { deriveMemberQrKey, verifyRotatingQr } = await import('../server-utils.js');
+  const now = 1_800_000_000_000;
+  const serverSecret = 'shared-qr-secret';
+  const qrKey = deriveMemberQrKey('mem-42', serverSecret);
+
+  const clientToken = await buildRotatingQrPayload('ip-1042', 'mem-42', qrKey, now, 60);
+  const parsed = parseAttendanceQr(clientToken, now, 60);
+  assert.equal(parsed.dynamic, true);
+  assert.equal(parsed.expired, false);
+  assert.equal(parsed.cleaned, 'IP-1042');
+
+  // Exact cryptographic interop with server verification!
+  assert.equal(verifyRotatingQr(clientToken, serverSecret, now, 60).ok, true);
+
+  // Stale screenshot rejected
+  const stale = parseAttendanceQr(clientToken, now + 180_000, 60);
+  assert.equal(stale.dynamic, true);
+  assert.equal(stale.expired, true);
+
+  // Legacy printed ID card still parses cleanly
+  const legacy = parseAttendanceQr('IRONPULSE:IP-1042:mem-42', now, 60);
+  assert.equal(legacy.dynamic, false);
+  assert.equal(legacy.expired, false);
+  assert.equal(legacy.cleaned, 'IP-1042');
+
+  const rem = qrSecondsRemaining(now, 60);
+  assert.ok(rem >= 1 && rem <= 60);
 });
 

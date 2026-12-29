@@ -39,6 +39,8 @@ export default function DashboardView({
   onQuickCheckIn,
   onFetchServerDigest,
   serverDigest,
+  memberRequests = [],
+  onDecideMemberRequest,
   isSignedIn
 }) {
   const today = todayISO();
@@ -155,6 +157,57 @@ export default function DashboardView({
           </div>
         </div>
       </div>
+
+      {memberRequests.filter((r) => r.status === 'pending').length > 0 ? (
+        <section className="panel" aria-label="Pending member freeze requests">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">Pending Member Freeze Requests ({memberRequests.filter((r) => r.status === 'pending').length})</h2>
+              <p className="panel-sub">Member App se bheji gayi freeze requests — Approve karte hi member freeze ho jayega</p>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {memberRequests
+              .filter((r) => r.status === 'pending')
+              .map((r) => (
+                <div
+                  key={r.id}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'var(--surface-2)',
+                    flexWrap: 'wrap'
+                  }}
+                >
+                  <div>
+                    <strong>{r.memberName} ({r.memberCode}) — {r.days} days freeze</strong>
+                    <div className="field-hint">{r.reason}</div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => onDecideMemberRequest?.(r, 'approved')}
+                    >
+                      Approve &amp; Freeze
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onDecideMemberRequest?.(r, 'rejected')}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </section>
+      ) : null}
 
       <div className="grid-aside">
         <div className="panel">

@@ -9,7 +9,12 @@ import { getFirestore } from 'firebase-admin/firestore';
 import {
   addDaysIsoServer,
   buildAssetLinksJson,
+  deriveMemberQrKey,
   deriveMemberStatusServer,
+  generateNumericOtp,
+  hashOtpCode,
+  maskIndianPhone,
+  normalizeE164India,
   normalizeWaRecipient,
   phoneKey10Server,
   pickAssignedPlan,
@@ -19,7 +24,9 @@ import {
   todayIsoIST,
   verifyMemberToken,
   verifyMetaSignature,
-  verifyRazorpaySignature
+  verifyOtpHash,
+  verifyRazorpaySignature,
+  verifyRotatingQr
 } from './server-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -108,6 +115,8 @@ app.get('/api/health', (_req, res) => {
     cloudConfigured: Boolean(firebaseConfig?.firestoreDatabaseId),
     aiConfigured: Boolean(process.env.GEMINI_API_KEY),
     whatsappAutoSend: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID),
+    whatsappOtpConfigured: Boolean(process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_ID),
+    whatsappTemplateConfigured: Boolean(process.env.WHATSAPP_TEMPLATE_NAME || process.env.WHATSAPP_OTP_TEMPLATE_NAME),
     whatsappWebhookConfigured: Boolean(process.env.WHATSAPP_VERIFY_TOKEN),
     razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
     cronConfigured: Boolean(process.env.CRON_SECRET),
@@ -251,8 +260,8 @@ async function callGeminiChat({ message, history = [], publicSnapshot = {}, clie
   }
 }
 
-// Helper: send a single text message via Meta WhatsApp Cloud API
-async function sendWhatsAppCloudMessage(toPhone, text) {
+// Helper: send a single text or approved Meta template message via WhatsApp Cloud API
+async function sendWhatsAppCloudMessage(toPhone, text, options = {}) {
   const token = process.env.WHATSAPP_TOKEN;
   const phoneId = process.env.WHATSAPP_PHONE_ID;
   if (!token || !phoneId) {
@@ -260,9 +269,40 @@ async function sendWhatsAppCloudMessage(toPhone, text) {
   }
   const to = normalizeWaRecipient(toPhone);
   const body = String(text || '').trim().slice(0, 1200);
-  if (!to || !body) {
+  const templateName = String(options.templateName || process.env.WHATSAPP_TEMPLATE_NAME || '').trim();
+  const templateLang = String(options.templateLang || process.env.WHATSAPP_TEMPLATE_LANG || 'en').trim();
+  const templateParams = Array.isArray(options.templateParams) ? options.templateParams.map((p) => String(p ?? '').slice(0, 300)) : null;
+
+  if (!to || (!body && !templateName)) {
     return { sent: false, reason: 'invalid_payload' };
   }
+
+  const messagePayload = templateName
+    ? {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'template',
+        template: {
+          name: templateName,
+          language: { code: templateLang },
+          components: templateParams?.length
+            ? [
+                {
+                  type: 'body',
+                  parameters: templateParams.map((textVal) => ({ type: 'text', text: textVal }))
+                }
+              ]
+            : []
+        }
+      }
+    : {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'text',
+        text: { preview_url: false, body }
+      };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
@@ -273,20 +313,14 @@ async function sendWhatsAppCloudMessage(toPhone, text) {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to,
-        type: 'text',
-        text: { preview_url: false, body }
-      }),
+      body: JSON.stringify(messagePayload),
       signal: controller.signal
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       return { sent: false, reason: data?.error?.message || `Meta API HTTP ${resp.status}` };
     }
-    return { sent: true, messageId: data?.messages?.[0]?.id || '', to };
+    return { sent: true, messageId: data?.messages?.[0]?.id || '', to, mode: templateName ? 'template' : 'text' };
   } catch (err) {
     return { sent: false, reason: err?.message || 'network_error' };
   } finally {
@@ -924,15 +958,19 @@ const allowMemberLogin = createRateLimiter(15, 60000);
 async function buildMemberPortalSnapshot(memberDoc) {
   const m = memberDoc.data() || {};
   const ownerId = m.ownerId;
-  const [gymSnap, woSnap, dietSnap, attSnap, paySnap, classSnap] = await Promise.all([
+  const [gymSnap, woSnap, dietSnap, attSnap, paySnap, classSnap, progSnap, reqSnap, bookSnap] = await Promise.all([
     adminDb.collection('gyms').doc(ownerId).get(),
     adminDb.collection('workouts').where('ownerId', '==', ownerId).limit(50).get(),
     adminDb.collection('diets').where('ownerId', '==', ownerId).limit(50).get(),
     adminDb.collection('attendance').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(500).get(),
     adminDb.collection('payments').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(200).get(),
-    adminDb.collection('classes').where('ownerId', '==', ownerId).limit(30).get()
+    adminDb.collection('classes').where('ownerId', '==', ownerId).limit(30).get(),
+    adminDb.collection('progress').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(100).get(),
+    adminDb.collection('memberRequests').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(20).get(),
+    adminDb.collection('classBookings').where('ownerId', '==', ownerId).where('memberId', '==', memberDoc.id).limit(50).get()
   ]);
   const gym = gymSnap.exists ? gymSnap.data() || {} : {};
+  const bookedClassIds = new Set(bookSnap.docs.filter((d) => d.data()?.status === 'booked').map((d) => d.data().classId));
   const workoutDoc = pickAssignedPlan(
     woSnap.docs.map((d) => d.data()),
     m.name,
@@ -950,31 +988,65 @@ async function buildMemberPortalSnapshot(memberDoc) {
     .map((a) => ({
       dateKey: a.dateKey || '',
       checkInAt: a.checkInAt || '',
+      checkOutAt: a.checkOutAt || '',
       gateResult: a.gateResult || 'allowed'
     }));
   const recentPayments = paySnap.docs
     .map((d) => d.data())
     .sort((a, b) => String(b.paidDate || b.createdAt || '').localeCompare(String(a.paidDate || a.createdAt || '')))
-    .slice(0, 6)
+    .slice(0, 12)
     .map((p) => ({
       invoiceNo: p.invoiceNo || '',
       planName: p.planName || '',
+      baseAmount: Number(p.baseAmount || 0),
+      discount: Number(p.discount || 0),
+      gstRate: Number(p.gstRate || 0),
+      gstAmount: Number(p.gstAmount || 0),
       totalAmount: Number(p.totalAmount || 0),
       paidDate: p.paidDate || '',
+      reference: p.reference || '',
       method: p.method || 'upi',
       status: p.status || 'paid'
     }));
   const classes = classSnap.docs
-    .map((d) => d.data())
+    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
     .filter((c) => c.status !== 'cancelled')
-    .slice(0, 6)
+    .slice(0, 10)
     .map((c) => ({
+      id: c.id,
       name: c.name || 'Class',
       trainerName: c.trainerName || '',
       daySchedule: c.daySchedule || '',
       timeSlot: c.timeSlot || '',
       room: c.room || '',
+      capacity: Number(c.capacity || 15),
+      bookedCount: Number(c.bookedCount || 0),
+      isBookedByMe: bookedClassIds.has(c.id),
       status: c.status || 'open'
+    }));
+  const progressLogs = progSnap.docs
+    .map((d) => d.data())
+    .filter((pr) => Number(pr.weightKg) > 0)
+    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')))
+    .slice(-20)
+    .map((pr) => ({
+      date: pr.date || '',
+      weightKg: Number(pr.weightKg || 0),
+      bodyFatPct: pr.bodyFatPct !== undefined && pr.bodyFatPct !== '' ? Number(pr.bodyFatPct) : null,
+      notes: String(pr.notes || '').slice(0, 120)
+    }));
+  const recentRequests = reqSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, 5)
+    .map((r) => ({
+      id: r.id,
+      type: r.type || 'freeze',
+      days: Number(r.days || 0),
+      reason: String(r.reason || '').slice(0, 160),
+      status: r.status || 'pending',
+      decisionNote: String(r.decisionNote || '').slice(0, 160),
+      createdAt: r.createdAt || ''
     }));
 
   const today = todayIsoIST();
@@ -997,12 +1069,14 @@ async function buildMemberPortalSnapshot(memberDoc) {
     gymName: gym.name || 'IronPulse Fitness Studio',
     gymPhone: gym.phone || gym.whatsapp || '',
     gymWhatsapp: gym.whatsapp || gym.phone || '',
+    gymGstin: gym.gstin || '',
     gymAddress: gym.address || '',
     gymCity: gym.city || '',
     openTime: gym.openTime || '05:30',
     closeTime: gym.closeTime || '22:30',
     upiId: gym.upiId || '',
     upiPayeeName: gym.upiPayeeName || gym.name || 'IronPulse Fitness Studio',
+    qrKey: deriveMemberQrKey(memberDoc.id, memberSessionSecret),
     workout: workoutDoc
       ? {
           name: workoutDoc.name || 'Workout Plan',
@@ -1026,7 +1100,9 @@ async function buildMemberPortalSnapshot(memberDoc) {
       : null,
     recentAttendance,
     recentPayments,
-    classes
+    classes,
+    progressLogs,
+    recentRequests
   };
 }
 
@@ -1059,6 +1135,232 @@ app.post('/api/member/login', async (req, res) => {
   }
 });
 
+const allowMemberOtpRequest = createRateLimiter(8, 60000);
+const allowMemberOtpVerify = createRateLimiter(15, 60000);
+
+function otpChallengeDocId(phoneKey, optionalCode = '') {
+  return crypto
+    .createHash('sha256')
+    .update(`${phoneKey}:${String(optionalCode || '').trim().toUpperCase()}`)
+    .digest('hex')
+    .slice(0, 40);
+}
+
+async function findMemberDocByPhone(phoneKey, optionalCode = '') {
+  if (!adminDb || !phoneKey) return { doc: null, ambiguous: false };
+  const cleanCode = String(optionalCode || '').trim().toUpperCase().slice(0, 32);
+  if (cleanCode) {
+    const snap = await adminDb.collection('members').where('code', '==', cleanCode).limit(10).get();
+    const matched = snap.docs.find((d) => safeEqual(phoneKey10Server(d.data()?.phone), phoneKey));
+    return { doc: matched || null, ambiguous: false };
+  }
+
+  const variants = [...new Set([phoneKey, `+91${phoneKey}`, `91${phoneKey}`, `0${phoneKey}`])];
+  const exactSnap = await adminDb.collection('members').where('phone', 'in', variants).limit(5).get();
+  let matches = exactSnap.docs;
+  if (!matches.length) {
+    const scanSnap = await adminDb.collection('members').limit(1000).get();
+    matches = scanSnap.docs.filter((d) => phoneKey10Server(d.data()?.phone) === phoneKey);
+  }
+  if (!matches.length) return { doc: null, ambiguous: false };
+  if (matches.length > 1) return { doc: null, ambiguous: true };
+  return { doc: matches[0], ambiguous: false };
+}
+
+app.post('/api/member/otp/request', async (req, res) => {
+  if (!allowMemberOtpRequest(getClientIp(req))) {
+    return res.status(429).json({ error: 'Bahut zyada OTP requests. 1 minute baad try karein.' });
+  }
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Cloud service abhi unavailable hai.' });
+  }
+  if (!process.env.WHATSAPP_TOKEN || !process.env.WHATSAPP_PHONE_ID) {
+    return res.status(503).json({
+      channelAvailable: false,
+      error: 'WhatsApp OTP abhi server par configured nahi hai (WHATSAPP_TOKEN / WHATSAPP_PHONE_ID zaroori hai). SMS OTP ya Member ID + Phone se login karein.'
+    });
+  }
+  const optionalCode = String(req.body?.memberCode || '').trim().toUpperCase().slice(0, 32);
+  const phoneKey = phoneKey10Server(req.body?.phone);
+  const e164 = normalizeE164India(req.body?.phone);
+  if (phoneKey.length < 10 || !e164) {
+    return res.status(400).json({ error: 'Valid 10-digit registered mobile number daalein.' });
+  }
+  try {
+    const { doc: memberDoc, ambiguous } = await findMemberDocByPhone(phoneKey, optionalCode);
+    if (ambiguous) {
+      return res.status(409).json({
+        error: 'Is mobile number se multiple members mile hain — kripya optional Member ID (e.g. IP-1001) bhi daalein.'
+      });
+    }
+    if (!memberDoc) {
+      return res.status(404).json({
+        error: 'Is mobile number se koi registered member nahi mila. Reception se apna number verify karwayein.'
+      });
+    }
+
+    const docRef = adminDb.collection('otpChallenges').doc(otpChallengeDocId(phoneKey, optionalCode));
+    const existing = await docRef.get();
+    const now = Date.now();
+    if (existing.exists && Number(existing.data()?.cooldownUntil || 0) > now) {
+      const waitSec = Math.ceil((Number(existing.data().cooldownUntil) - now) / 1000);
+      return res.status(429).json({ error: `Naya OTP bhejne ke liye ${waitSec}s wait karein.` });
+    }
+
+    const otp = generateNumericOtp(6);
+    const salt = crypto.randomBytes(16).toString('hex');
+    const otpHash = hashOtpCode(otp, salt, memberSessionSecret);
+    const gymSnap = await adminDb.collection('gyms').doc(memberDoc.data().ownerId).get();
+    const gymName = gymSnap.exists ? gymSnap.data()?.name || 'IronPulse Gym' : 'IronPulse Gym';
+
+    await docRef.set({
+      memberId: memberDoc.id,
+      ownerId: memberDoc.data().ownerId,
+      code: memberDoc.data().code || '',
+      salt,
+      otpHash,
+      attempts: 0,
+      used: false,
+      createdAt: new Date(now).toISOString(),
+      cooldownUntil: now + 45 * 1000,
+      expiresAt: now + 5 * 60 * 1000
+    });
+
+    const sendRes = await sendWhatsAppCloudMessage(
+      e164,
+      `Your ${gymName} login OTP is ${otp}. Valid for 5 minutes. Kisi ke saath share na karein.`,
+      process.env.WHATSAPP_OTP_TEMPLATE_NAME
+        ? {
+            templateName: process.env.WHATSAPP_OTP_TEMPLATE_NAME,
+            templateLang: process.env.WHATSAPP_TEMPLATE_LANG || 'en',
+            templateParams: [otp, gymName]
+          }
+        : {}
+    );
+    if (!sendRes?.sent) {
+      await docRef.delete().catch(() => {});
+      return res.status(502).json({
+        error: 'WhatsApp par OTP deliver nahi ho saka. Kripya SMS OTP ya Member ID + Phone try karein.'
+      });
+    }
+
+    return res.json({
+      ok: true,
+      channel: 'whatsapp',
+      maskedPhone: maskIndianPhone(phoneKey),
+      expiresInSec: 300,
+      cooldownSec: 45
+    });
+  } catch (err) {
+    console.error('Member OTP request error:', err.message);
+    return res.status(500).json({ error: 'OTP send karne mein error aaya. Dubara try karein.' });
+  }
+});
+
+app.post('/api/member/otp/verify', async (req, res) => {
+  if (!allowMemberOtpVerify(getClientIp(req))) {
+    return res.status(429).json({ error: 'Bahut zyada verification attempts. 1 minute baad try karein.' });
+  }
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Cloud service abhi unavailable hai.' });
+  }
+  const optionalCode = String(req.body?.memberCode || '').trim().toUpperCase().slice(0, 32);
+  const phoneKey = phoneKey10Server(req.body?.phone);
+  const otp = String(req.body?.otp || '').replace(/\D/g, '');
+  if (phoneKey.length < 10 || otp.length !== 6) {
+    return res.status(400).json({ error: 'Valid 10-digit mobile number aur 6-digit OTP daalein.' });
+  }
+  const docRef = adminDb.collection('otpChallenges').doc(otpChallengeDocId(phoneKey, optionalCode));
+  try {
+    const outcome = await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(docRef);
+      if (!snap.exists) {
+        return { ok: false, status: 400, error: 'Koi active OTP request nahi mili. Pehle OTP bhejein.' };
+      }
+      const data = snap.data() || {};
+      if (data.used) {
+        return { ok: false, status: 400, error: 'Yeh OTP pehle use ho chuka hai. Naya OTP mangwayein.' };
+      }
+      if (Date.now() > Number(data.expiresAt || 0)) {
+        tx.delete(docRef);
+        return { ok: false, status: 400, error: 'OTP expire ho gaya hai. Naya OTP mangwayein.' };
+      }
+      const attempts = Number(data.attempts || 0);
+      if (attempts >= 5) {
+        tx.delete(docRef);
+        return { ok: false, status: 429, error: '5 galat attempts — security ke liye OTP invalidate ho gaya. Naya OTP bhejein.' };
+      }
+      const valid = verifyOtpHash(otp, data.salt, data.otpHash, memberSessionSecret);
+      if (!valid) {
+        tx.update(docRef, { attempts: attempts + 1 });
+        return { ok: false, status: 401, error: `Galat OTP (${Math.max(0, 4 - attempts)} attempts bache hain).` };
+      }
+      tx.update(docRef, { used: true, usedAt: new Date().toISOString() });
+      return { ok: true, memberId: data.memberId, ownerId: data.ownerId, code: data.code || '' };
+    });
+    if (!outcome.ok) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
+
+    const memberDoc = await adminDb.collection('members').doc(outcome.memberId).get();
+    if (!memberDoc.exists || memberDoc.data()?.ownerId !== outcome.ownerId) {
+      return res.status(401).json({ error: 'Member record nahi mila.' });
+    }
+    const snapshot = await buildMemberPortalSnapshot(memberDoc);
+    const token = signMemberToken(
+      { memberId: memberDoc.id, ownerId: outcome.ownerId, code: memberDoc.data()?.code || outcome.code },
+      memberSessionSecret,
+      86400
+    );
+    return res.json({ ok: true, token, snapshot });
+  } catch (err) {
+    console.error('Member OTP verify error:', err.message);
+    return res.status(500).json({ error: 'OTP verify karne mein error aaya. Dubara try karein.' });
+  }
+});
+
+app.post('/api/member/login-firebase', async (req, res) => {
+  if (!allowMemberLogin(getClientIp(req))) {
+    return res.status(429).json({ error: 'Bahut zyada login attempts. 1 minute baad try karein.' });
+  }
+  if (!adminAuth || !adminDb) {
+    return res.status(503).json({ error: 'Member cloud login abhi unavailable hai.' });
+  }
+  const idToken = String(req.body?.idToken || '').trim();
+  const optionalCode = String(req.body?.memberCode || '').trim().toUpperCase().slice(0, 32);
+  if (!idToken) {
+    return res.status(400).json({ error: 'Firebase phone verification token missing hai.' });
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const phoneKey = phoneKey10Server(decoded.phone_number || '');
+    if (phoneKey.length < 10) {
+      return res.status(401).json({ error: 'Verified mobile number token mein nahi mila.' });
+    }
+    const { doc: memberDoc, ambiguous } = await findMemberDocByPhone(phoneKey, optionalCode);
+    if (ambiguous) {
+      return res.status(409).json({
+        error: 'Is mobile number se multiple members mile hain — kripya optional Member ID (e.g. IP-1001) bhi daalein.'
+      });
+    }
+    if (!memberDoc) {
+      return res.status(404).json({
+        error: `Verified number (${maskIndianPhone(phoneKey)}) se koi registered member nahi mila. Reception se number update karwayein.`
+      });
+    }
+    const snapshot = await buildMemberPortalSnapshot(memberDoc);
+    const token = signMemberToken(
+      { memberId: memberDoc.id, ownerId: memberDoc.data().ownerId, code: memberDoc.data().code || optionalCode },
+      memberSessionSecret,
+      86400
+    );
+    return res.json({ ok: true, token, snapshot });
+  } catch (err) {
+    console.error('Member Firebase phone login error:', err.message);
+    return res.status(401).json({ error: 'SMS verification expire ya invalid ho gayi. Dobara OTP bhejein.' });
+  }
+});
+
 app.get('/api/member/me', async (req, res) => {
   if (!adminDb) {
     return res.status(503).json({ error: 'Cloud service unavailable.' });
@@ -1079,6 +1381,247 @@ app.get('/api/member/me', async (req, res) => {
   } catch (err) {
     console.error('Member session refresh error:', err.message);
     return res.status(500).json({ error: 'Member pass refresh nahi ho saka.' });
+  }
+});
+
+async function requireMemberSession(req, res) {
+  if (!adminDb) {
+    res.status(503).json({ error: 'Cloud service unavailable.' });
+    return null;
+  }
+  const authHeader = String(req.headers.authorization || '');
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const payload = verifyMemberToken(token, memberSessionSecret);
+  if (!payload) {
+    res.status(401).json({ error: 'Member session expire ho gaya hai. Dubara login karein.' });
+    return null;
+  }
+  const memberDoc = await adminDb.collection('members').doc(payload.memberId).get();
+  if (!memberDoc.exists || memberDoc.data()?.ownerId !== payload.ownerId) {
+    res.status(401).json({ error: 'Member record nahi mila.' });
+    return null;
+  }
+  return { payload, memberDoc };
+}
+
+// Cryptographic verification for 60s rotating anti-screenshot Entry QR
+app.post('/api/attendance/verify-qr', async (req, res) => {
+  const user = await requireFirebaseUser(req, res);
+  if (!user) return;
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Cloud database unavailable.' });
+  }
+  const rawQr = String(req.body?.qrValue || '').trim();
+  const result = verifyRotatingQr(rawQr, memberSessionSecret);
+  if (!result.dynamic) {
+    return res.json({ ok: true, dynamic: false });
+  }
+  if (!result.ok) {
+    return res.status(403).json({
+      ok: false,
+      dynamic: true,
+      expired: Boolean(result.expired),
+      error: result.expired
+        ? 'Screenshot / Expired QR blocked! Member app mein fresh QR dikhayein.'
+        : 'Invalid QR signature — fake ya altered QR block kiya gaya.'
+    });
+  }
+  try {
+    const memberDoc = await adminDb.collection('members').doc(result.memberId).get();
+    if (!memberDoc.exists || memberDoc.data()?.ownerId !== user.uid) {
+      return res.status(403).json({ ok: false, dynamic: true, error: 'Yeh QR is gym account se belong nahi karta.' });
+    }
+    return res.json({ ok: true, dynamic: true, memberId: memberDoc.id, code: result.code });
+  } catch (err) {
+    console.error('QR verify error:', err.message);
+    return res.status(500).json({ error: 'QR verification fail hui.' });
+  }
+});
+
+// Member Portal: submit Freeze Membership request (goes directly to Owner Approval Queue)
+app.post('/api/member/freeze-request', async (req, res) => {
+  const session = await requireMemberSession(req, res);
+  if (!session) return;
+  const { payload, memberDoc } = session;
+  const m = memberDoc.data() || {};
+  const days = Math.max(1, Math.min(90, Math.round(Number(req.body?.days) || 7)));
+  const reason = String(req.body?.reason || '').trim().slice(0, 240);
+  if (!reason) {
+    return res.status(400).json({ error: 'Freeze ka short reason likhein (e.g. Travel / Medical).' });
+  }
+  try {
+    const existingSnap = await adminDb
+      .collection('memberRequests')
+      .where('ownerId', '==', payload.ownerId)
+      .where('memberId', '==', memberDoc.id)
+      .where('status', '==', 'pending')
+      .limit(3)
+      .get();
+    if (!existingSnap.empty) {
+      return res.status(409).json({ error: 'Aapki ek freeze request pehle se Pending approval mein hai.' });
+    }
+    await adminDb.collection('memberRequests').add({
+      ownerId: payload.ownerId,
+      memberId: memberDoc.id,
+      memberCode: m.code || '',
+      memberName: m.name || 'Member',
+      memberPhone: m.phone || '',
+      type: 'freeze',
+      days,
+      reason,
+      status: 'pending',
+      decisionNote: '',
+      createdAt: new Date().toISOString(),
+      decidedAt: ''
+    });
+    const snapshot = await buildMemberPortalSnapshot(memberDoc);
+    return res.json({ ok: true, snapshot });
+  } catch (err) {
+    console.error('Freeze request error:', err.message);
+    return res.status(500).json({ error: 'Freeze request save nahi ho saki.' });
+  }
+});
+
+// Member Portal: atomic Group Class Book / Cancel toggle
+app.post('/api/member/class-booking', async (req, res) => {
+  const session = await requireMemberSession(req, res);
+  if (!session) return;
+  const { payload, memberDoc } = session;
+  const classId = String(req.body?.classId || '').trim().slice(0, 128);
+  const action = req.body?.action === 'cancel' ? 'cancel' : 'book';
+  if (!classId) {
+    return res.status(400).json({ error: 'Valid classId required.' });
+  }
+  const classRef = adminDb.collection('classes').doc(classId);
+  const bookingRef = adminDb.collection('classBookings').doc(`${classId}_${memberDoc.id}`);
+  try {
+    const outcome = await adminDb.runTransaction(async (tx) => {
+      const [classSnap, bookSnap] = await Promise.all([tx.get(classRef), tx.get(bookingRef)]);
+      if (!classSnap.exists || classSnap.data()?.ownerId !== payload.ownerId) {
+        return { ok: false, status: 404, error: 'Class nahi mili.' };
+      }
+      const cls = classSnap.data() || {};
+      if (cls.status === 'cancelled') {
+        return { ok: false, status: 400, error: 'Yeh class cancelled hai.' };
+      }
+      const capacity = Math.max(1, Number(cls.capacity || 15));
+      const bookedCount = Math.max(0, Number(cls.bookedCount || 0));
+      const alreadyBooked = bookSnap.exists && bookSnap.data()?.status === 'booked';
+
+      if (action === 'book') {
+        if (alreadyBooked) return { ok: true, changed: false };
+        if (bookedCount >= capacity) {
+          return { ok: false, status: 409, error: 'Yeh class full ho chuki hai.' };
+        }
+        const nextCount = bookedCount + 1;
+        tx.set(bookingRef, {
+          ownerId: payload.ownerId,
+          classId,
+          memberId: memberDoc.id,
+          memberName: memberDoc.data()?.name || 'Member',
+          memberCode: memberDoc.data()?.code || '',
+          status: 'booked',
+          updatedAt: new Date().toISOString()
+        });
+        tx.update(classRef, {
+          bookedCount: nextCount,
+          status: nextCount >= capacity ? 'full' : 'open'
+        });
+        return { ok: true, changed: true };
+      }
+
+      if (!alreadyBooked) return { ok: true, changed: false };
+      const nextCount = Math.max(0, bookedCount - 1);
+      tx.set(bookingRef, {
+        ownerId: payload.ownerId,
+        classId,
+        memberId: memberDoc.id,
+        status: 'cancelled',
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+      tx.update(classRef, {
+        bookedCount: nextCount,
+        status: 'open'
+      });
+      return { ok: true, changed: true };
+    });
+
+    if (!outcome.ok) {
+      return res.status(outcome.status).json({ error: outcome.error });
+    }
+    const snapshot = await buildMemberPortalSnapshot(memberDoc);
+    return res.json({ ok: true, snapshot });
+  } catch (err) {
+    console.error('Class booking error:', err.message);
+    return res.status(500).json({ error: 'Class booking update nahi ho saki.' });
+  }
+});
+
+// Owner Portal: fetch Member Requests queue strictly isolated by ownerId
+app.get('/api/owner/member-requests', async (req, res) => {
+  const user = await requireFirebaseUser(req, res);
+  if (!user) return;
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Cloud database unavailable.' });
+  }
+  try {
+    const snap = await adminDb
+      .collection('memberRequests')
+      .where('ownerId', '==', user.uid)
+      .limit(50)
+      .get();
+    const requests = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() || {}) }))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return res.json({ ok: true, requests });
+  } catch (err) {
+    console.error('Fetch member requests error:', err.message);
+    return res.status(500).json({ error: 'Member requests load nahi ho sakin.' });
+  }
+});
+
+// Owner Portal: approve or reject a member freeze request atomically
+app.post('/api/owner/member-requests/:id/decide', async (req, res) => {
+  const user = await requireFirebaseUser(req, res);
+  if (!user) return;
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Cloud database unavailable.' });
+  }
+  const reqId = String(req.params.id || '').trim();
+  const decision = req.body?.decision === 'approved' ? 'approved' : req.body?.decision === 'rejected' ? 'rejected' : '';
+  const decisionNote = String(req.body?.note || '').trim().slice(0, 200);
+  if (!reqId || !decision) {
+    return res.status(400).json({ error: 'Valid request ID aur decision (approved/rejected) zaroori hai.' });
+  }
+  const reqRef = adminDb.collection('memberRequests').doc(reqId);
+  try {
+    const result = await adminDb.runTransaction(async (tx) => {
+      const snap = await tx.get(reqRef);
+      if (!snap.exists || snap.data()?.ownerId !== user.uid) {
+        return { ok: false, status: 404, error: 'Request nahi mili.' };
+      }
+      const data = snap.data() || {};
+      if (data.status !== 'pending') {
+        return { ok: false, status: 409, error: 'Yeh request pehle hi process ho chuki hai.' };
+      }
+      const nowIso = new Date().toISOString();
+      if (decision === 'approved' && data.type === 'freeze' && data.memberId) {
+        const memRef = adminDb.collection('members').doc(data.memberId);
+        const memSnap = await tx.get(memRef);
+        if (memSnap.exists && memSnap.data()?.ownerId === user.uid) {
+          tx.update(memRef, { status: 'frozen', updatedAt: nowIso });
+        }
+      }
+      tx.update(reqRef, { status: decision, decisionNote, decidedAt: nowIso });
+      return { ok: true, decision, memberId: data.memberId || '', memberName: data.memberName || '' };
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error('Decide member request error:', err.message);
+    return res.status(500).json({ error: 'Request decision save nahi hua.' });
   }
 });
 

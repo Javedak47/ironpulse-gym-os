@@ -20,6 +20,7 @@ import {
   formatDateShort,
   formatINR,
   formatTimeShort,
+  parseAttendanceQr,
   todayISO
 } from '../lib/automation.js';
 
@@ -62,6 +63,7 @@ export default function AttendanceView({
   attendance,
   onRecordCheckIn,
   onRecordCheckOut,
+  onVerifyDynamicQr,
   onNavigate
 }) {
   const [scanInput, setScanInput] = useState('');
@@ -134,8 +136,33 @@ export default function AttendanceView({
   const processQrCode = async (rawValue, method = 'qr') => {
     const raw = String(rawValue || '').trim();
     if (!raw) return;
-    const qrMatch = /^ironpulse:([^:]+)/i.exec(raw);
-    const cleaned = (qrMatch ? qrMatch[1] : raw).trim();
+    const parsedQr = parseAttendanceQr(raw);
+    if (parsedQr.dynamic && parsedQr.expired) {
+      playBeep(false);
+      speakGreeting('QR code expired. Please refresh member pass.', voiceEnabled);
+      setLastResult({
+        allowed: false,
+        title: 'SCREENSHOT / EXPIRED QR BLOCKED',
+        detail: 'Yeh rotating QR 60 seconds se purana hai — Member app mein fresh QR dikhayein.',
+        member: null
+      });
+      return;
+    }
+    if (parsedQr.dynamic && onVerifyDynamicQr) {
+      const check = await onVerifyDynamicQr(raw);
+      if (check && !check.ok) {
+        playBeep(false);
+        speakGreeting('Invalid QR code.', voiceEnabled);
+        setLastResult({
+          allowed: false,
+          title: 'DYNAMIC QR BLOCKED',
+          detail: check.error || 'Fake ya invalid QR signature block kiya gaya.',
+          member: null
+        });
+        return;
+      }
+    }
+    const cleaned = parsedQr.cleaned;
     const q = cleaned.toLowerCase();
     const digitsOnly = cleaned.replace(/\D/g, '');
     const normDigits = digitsOnly.length === 12 && digitsOnly.startsWith('91') ? digitsOnly.slice(2) : digitsOnly;
