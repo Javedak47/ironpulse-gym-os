@@ -2156,6 +2156,14 @@ dialog.nav-drawer::backdrop {
   .member-app-nav {
     display: none !important;
   }
+  body[data-print-mode="member-receipt"] .member-app-main {
+    display: none !important;
+  }
+  body[data-print-mode="member-receipt"] dialog.modal-dialog {
+    margin: 0;
+    max-inline-size: 100%;
+    padding: 0;
+  }
 }
 
 /* ==================== LIVE CAMERA QR SCANNER ==================== */

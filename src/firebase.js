@@ -25,7 +25,7 @@ const memberOtpApp =
   getApps().find((a) => a.name === 'member-otp-auth') ||
   initializeApp(firebaseConfig, 'member-otp-auth');
 const memberOtpAuth = getAuth(memberOtpApp);
-setPersistence(memberOtpAuth, inMemoryPersistence).catch(() => {});
+const memberOtpPersistenceReady = setPersistence(memberOtpAuth, inMemoryPersistence).catch(() => {});
 
 export const OperationType = {
   CREATE: 'create',
@@ -160,6 +160,9 @@ export async function sendPhoneOtp(rawPhone, containerId, { scope = 'owner' } = 
   }
   const targetAuth = scope === 'member' ? memberOtpAuth : auth;
   try {
+    if (scope === 'member') {
+      await memberOtpPersistenceReady;
+    }
     if (!activeRecaptcha || activeRecaptchaContainer !== containerId) {
       clearRecaptchaVerifier();
       const el = document.getElementById(containerId);

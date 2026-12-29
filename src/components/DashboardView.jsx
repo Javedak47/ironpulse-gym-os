@@ -41,6 +41,7 @@ export default function DashboardView({
   serverDigest,
   memberRequests = [],
   onDecideMemberRequest,
+  onRefreshMemberRequests,
   isSignedIn
 }) {
   const today = todayISO();
@@ -165,6 +166,11 @@ export default function DashboardView({
               <h2 className="panel-title">Pending Member Freeze Requests ({memberRequests.filter((r) => r.status === 'pending').length})</h2>
               <p className="panel-sub">Member App se bheji gayi freeze requests — Approve karte hi member freeze ho jayega</p>
             </div>
+            {onRefreshMemberRequests ? (
+              <button type="button" className="btn btn-sm" onClick={onRefreshMemberRequests}>
+                Refresh
+              </button>
+            ) : null}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {memberRequests

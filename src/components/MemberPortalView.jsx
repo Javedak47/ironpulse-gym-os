@@ -930,11 +930,19 @@ export default function MemberPortalView({
                     <MessageCircle size={14} aria-hidden="true" /> WhatsApp Gym
                   </a>
                 ) : null}
-                {onSubmitFreezeRequest && snapshot.status !== 'frozen' ? (
-                  <button type="button" className="btn btn-sm" onClick={() => setFreezeOpen(true)}>
-                    <Pause size={14} aria-hidden="true" /> Request Freeze
-                  </button>
-                ) : freezeWaUrl && snapshot.status !== 'frozen' ? (
+                {onSubmitFreezeRequest && snapshot.status !== 'frozen' ? (() => {
+                  const hasPendingFreeze = Array.isArray(snapshot.recentRequests) && snapshot.recentRequests.some((r) => r.status === 'pending');
+                  return (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={hasPendingFreeze}
+                      onClick={() => setFreezeOpen(true)}
+                    >
+                      <Pause size={14} aria-hidden="true" /> {hasPendingFreeze ? 'Freeze Pending' : 'Request Freeze'}
+                    </button>
+                  );
+                })() : freezeWaUrl && snapshot.status !== 'frozen' ? (
                   <a className="btn btn-sm" href={freezeWaUrl} target="_blank" rel="noopener noreferrer">
                     <Pause size={14} aria-hidden="true" /> Request Freeze
                   </a>
@@ -957,56 +965,75 @@ export default function MemberPortalView({
         footer={
           <>
             <button type="button" className="btn" onClick={() => setReceiptPay(null)}>Close</button>
-            <button type="button" className="btn btn-primary" onClick={() => window.print()}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                document.body.dataset.printMode = 'member-receipt';
+                const cleanup = () => {
+                  delete document.body.dataset.printMode;
+                  window.removeEventListener('afterprint', cleanup);
+                };
+                window.addEventListener('afterprint', cleanup);
+                window.print();
+                setTimeout(cleanup, 2500);
+              }}
+            >
               <Printer size={14} aria-hidden="true" /> Print / Save PDF
             </button>
           </>
         }
       >
-        {receiptPay ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: '0.9rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+        {receiptPay ? (() => {
+          const receiptSubtotal =
+            Number(receiptPay.baseAmount) > 0
+              ? Number(receiptPay.baseAmount)
+              : Math.max(0, Number(receiptPay.totalAmount || 0) - Number(receiptPay.gstAmount || 0) + Number(receiptPay.discount || 0));
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: '0.9rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <div>
+                  <strong style={{ fontSize: '1.05rem' }}>{snapshot.gymName}</strong>
+                  <div className="field-hint">{snapshot.gymAddress || snapshot.gymCity || ''}</div>
+                  {snapshot.gymGstin ? <div className="field-hint tabular">GSTIN: {snapshot.gymGstin}</div> : null}
+                </div>
+                <div style={{ textAlign: 'end' }}>
+                  <strong className="tabular">{receiptPay.invoiceNo}</strong>
+                  <div className="field-hint">{formatDateShort(receiptPay.paidDate)}</div>
+                </div>
+              </div>
+              <hr style={{ border: 'none', borderBlockStart: '1px solid var(--border)' }} />
               <div>
-                <strong style={{ fontSize: '1.05rem' }}>{snapshot.gymName}</strong>
-                <div className="field-hint">{snapshot.gymAddress || snapshot.gymCity || ''}</div>
-                {snapshot.gymGstin ? <div className="field-hint tabular">GSTIN: {snapshot.gymGstin}</div> : null}
+                <strong>Billed To:</strong> {snapshot.name} ({snapshot.code})
               </div>
-              <div style={{ textAlign: 'end' }}>
-                <strong className="tabular">{receiptPay.invoiceNo}</strong>
-                <div className="field-hint">{formatDateShort(receiptPay.paidDate)}</div>
-              </div>
-            </div>
-            <hr style={{ border: 'none', borderBlockStart: '1px solid var(--border)' }} />
-            <div>
-              <strong>Billed To:</strong> {snapshot.name} ({snapshot.code})
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-              <span>{receiptPay.planName}</span>
-              <span className="tabular">{formatINR(receiptPay.baseAmount || receiptPay.totalAmount)}</span>
-            </div>
-            {Number(receiptPay.discount || 0) > 0 ? (
-              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ok)' }}>
-                <span>Discount</span>
-                <span className="tabular">−{formatINR(receiptPay.discount)}</span>
-              </div>
-            ) : null}
-            {Number(receiptPay.gstAmount || 0) > 0 ? (
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>GST ({receiptPay.gstRate || 18}%)</span>
-                <span className="tabular">{formatINR(receiptPay.gstAmount)}</span>
+                <span>{receiptPay.planName}</span>
+                <span className="tabular">{formatINR(receiptSubtotal)}</span>
               </div>
-            ) : null}
-            <hr style={{ border: 'none', borderBlockStart: '1px solid var(--border)' }} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.08rem', fontWeight: 800 }}>
-              <span>Total Paid</span>
-              <span className="tabular">{formatINR(receiptPay.totalAmount)}</span>
+              {Number(receiptPay.discount || 0) > 0 ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--ok)' }}>
+                  <span>Discount</span>
+                  <span className="tabular">−{formatINR(receiptPay.discount)}</span>
+                </div>
+              ) : null}
+              {Number(receiptPay.gstAmount || 0) > 0 ? (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span>GST ({receiptPay.gstRate || 18}%)</span>
+                  <span className="tabular">{formatINR(receiptPay.gstAmount)}</span>
+                </div>
+              ) : null}
+              <hr style={{ border: 'none', borderBlockStart: '1px solid var(--border)' }} />
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.08rem', fontWeight: 800 }}>
+                <span>Total Paid</span>
+                <span className="tabular">{formatINR(receiptPay.totalAmount)}</span>
+              </div>
+              <div className="field-hint">
+                Mode: <strong style={{ textTransform: 'uppercase' }}>{receiptPay.method || 'UPI'}</strong> • Status: <strong>{receiptPay.status}</strong>
+                {receiptPay.reference ? <> • Ref: <span className="tabular">{receiptPay.reference}</span></> : null}
+              </div>
             </div>
-            <div className="field-hint">
-              Mode: <strong style={{ textTransform: 'uppercase' }}>{receiptPay.method || 'UPI'}</strong> • Status: <strong>{receiptPay.status}</strong>
-              {receiptPay.reference ? <> • Ref: <span className="tabular">{receiptPay.reference}</span></> : null}
-            </div>
-          </div>
-        ) : null}
+          );
+        })() : null}
       </Modal>
 
       <Modal

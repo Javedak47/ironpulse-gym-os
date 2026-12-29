@@ -297,6 +297,8 @@ export default function App() {
 
   const switchPortalMode = useCallback((nextMode) => {
     const target = nextMode === 'member' ? 'member' : 'owner';
+    ownerOtpConfirmRef.current = null;
+    memberOtpConfirmRef.current = null;
     setGateMode(target);
     try {
       const url = new URL(window.location.href);
@@ -1500,7 +1502,11 @@ export default function App() {
     })
       .then(async (resp) => {
         if (resp.status === 401 && active) {
-          localStorage.removeItem('ironpulse_member_session_v1');
+          try {
+            localStorage.removeItem('ironpulse_member_session_v1');
+          } catch {
+            // Ignore storage errors
+          }
           setMemberSession(null);
           return;
         }
@@ -1508,7 +1514,11 @@ export default function App() {
         if (resp.ok && data?.snapshot && active) {
           const updated = { token, snapshot: data.snapshot };
           setMemberSession(updated);
-          localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(updated));
+          try {
+            localStorage.setItem('ironpulse_member_session_v1', JSON.stringify(updated));
+          } catch {
+            // Ignore storage errors
+          }
         }
       })
       .catch(() => {});
@@ -1681,10 +1691,15 @@ export default function App() {
   useEffect(() => {
     if (!user?.uid) {
       setMemberRequests([]);
-      return;
+      return undefined;
     }
-    fetchMemberRequests();
-  }, [user?.uid, fetchMemberRequests]);
+    if (page === 'dashboard') {
+      fetchMemberRequests();
+    }
+    const onFocus = () => fetchMemberRequests();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [user?.uid, page, fetchMemberRequests]);
 
   const handleDecideMemberRequest = async (reqItem, decision) => {
     const ok = await askConfirm({
@@ -2229,6 +2244,7 @@ export default function App() {
               serverDigest={serverDigest}
               memberRequests={memberRequests}
               onDecideMemberRequest={handleDecideMemberRequest}
+              onRefreshMemberRequests={fetchMemberRequests}
               isSignedIn={Boolean(user)}
             />
           ) : null}
