@@ -8,6 +8,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
   Dumbbell,
   Flame,
   Home,
@@ -71,11 +72,42 @@ export default function MemberPortalView({
   snapshot,
   memberMode = false,
   colorScheme = 'light dark',
+  canInstallApp = false,
+  isAppInstalled = false,
+  onInstallApp,
   onToggleTheme,
   onExit,
   onToast
 }) {
   const [tab, setTab] = useState('home');
+
+  useEffect(() => {
+    try {
+      window.history.replaceState({ ...(window.history.state || {}), ipMemberTab: 'home' }, '');
+    } catch {
+      // Ignore history errors
+    }
+    const onPop = (e) => {
+      const prevTab = e.state?.ipMemberTab;
+      if (prevTab && ['home', 'pass', 'workout', 'diet', 'fees'].includes(prevTab)) {
+        setTab(prevTab);
+      } else {
+        setTab('home');
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const switchTab = (nextTab) => {
+    if (nextTab === tab) return;
+    setTab(nextTab);
+    try {
+      window.history.pushState({ ...(window.history.state || {}), ipMemberTab: nextTab }, '');
+    } catch {
+      // Ignore history errors
+    }
+  };
   const [timerPreset, setTimerPreset] = useState(60);
   const [secondsLeft, setSecondsLeft] = useState(60);
   const [timerRunning, setTimerRunning] = useState(false);
@@ -180,6 +212,11 @@ export default function MemberPortalView({
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {canInstallApp && !isAppInstalled && onInstallApp ? (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onInstallApp} aria-label="Install Member App">
+                <Download size={14} aria-hidden="true" /> Install
+              </button>
+            ) : null}
             {onToggleTheme ? (
               <button type="button" className="icon-btn" onClick={onToggleTheme} aria-label="Theme toggle">
                 {colorScheme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
@@ -249,7 +286,7 @@ export default function MemberPortalView({
                       ? `Membership ${Math.abs(daysLeft)} din overdue hai — renew karein!`
                       : `Membership ${daysLeft} din mein expire ho rahi hai.`}
                 </span>
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => setTab('fees')}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => switchTab('fees')}>
                   {dueAmount > 0 ? 'Pay Now' : 'Renew'}
                 </button>
               </div>
@@ -279,16 +316,16 @@ export default function MemberPortalView({
             </section>
 
             <section className="member-quick-grid" aria-label="Member quick actions">
-              <button type="button" className="member-quick-btn" onClick={() => setTab('pass')}>
+              <button type="button" className="member-quick-btn" onClick={() => switchTab('pass')}>
                 <QrCode size={20} color="var(--brand)" aria-hidden="true" /> Entry QR
               </button>
-              <button type="button" className="member-quick-btn" onClick={() => setTab('fees')}>
+              <button type="button" className="member-quick-btn" onClick={() => switchTab('fees')}>
                 <CreditCard size={20} color={dueAmount > 0 ? 'var(--danger)' : 'var(--ok)'} aria-hidden="true" /> {dueAmount > 0 ? 'Pay Fee' : 'Receipts'}
               </button>
-              <button type="button" className="member-quick-btn" onClick={() => setTab('workout')}>
+              <button type="button" className="member-quick-btn" onClick={() => switchTab('workout')}>
                 <Dumbbell size={20} color="var(--info)" aria-hidden="true" /> Workout
               </button>
-              <button type="button" className="member-quick-btn" onClick={() => setTab('diet')}>
+              <button type="button" className="member-quick-btn" onClick={() => switchTab('diet')}>
                 <Utensils size={20} color="var(--ok)" aria-hidden="true" /> Diet Plan
               </button>
               {gymTel ? (
@@ -296,7 +333,7 @@ export default function MemberPortalView({
                   <Phone size={20} color="var(--info)" aria-hidden="true" /> Call Gym
                 </a>
               ) : (
-                <button type="button" className="member-quick-btn" onClick={() => setTab('diet')}>
+                <button type="button" className="member-quick-btn" onClick={() => switchTab('diet')}>
                   <Calculator size={20} color="var(--brand)" aria-hidden="true" /> BMI Calc
                 </button>
               )}
@@ -305,7 +342,7 @@ export default function MemberPortalView({
                   <MessageCircle size={20} color="var(--whatsapp)" aria-hidden="true" /> WhatsApp
                 </a>
               ) : (
-                <button type="button" className="member-quick-btn" onClick={() => setTab('workout')}>
+                <button type="button" className="member-quick-btn" onClick={() => switchTab('workout')}>
                   <Timer size={20} color="var(--brand)" aria-hidden="true" /> Rest Timer
                 </button>
               )}
@@ -676,7 +713,7 @@ export default function MemberPortalView({
                 type="button"
                 className={`member-nav-btn ${tab === item.id ? 'active' : ''}`}
                 aria-current={tab === item.id ? 'page' : undefined}
-                onClick={() => setTab(item.id)}
+                onClick={() => switchTab(item.id)}
               >
                 <Icon size={19} aria-hidden="true" />
                 <span>{item.label}</span>

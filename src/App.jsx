@@ -392,15 +392,16 @@ export default function App() {
 
   const handleInstallApp = useCallback(async () => {
     if (!installPrompt) return;
+    const promptEvent = installPrompt;
+    setInstallPrompt(null);
     try {
-      installPrompt.prompt();
-      const choice = await installPrompt.userChoice;
+      await promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
       if (choice?.outcome === 'accepted') {
         toast('IronPulse OS install ho raha hai!', 'ok');
-        setInstallPrompt(null);
       }
     } catch {
-      // Ignore canceled prompt
+      // Ignore canceled or already-consumed prompt
     }
   }, [installPrompt, toast]);
 
@@ -631,6 +632,9 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
+    const isNfc = method === 'nfc';
+    const dbMethod = method === 'qr' || method === 'kiosk' || method === 'manual' ? method : 'kiosk';
+    const finalNote = isNfc ? `NFC tap • ${note}`.slice(0, 200) : note;
     const attPayload = {
       ownerId: u.uid,
       memberId: member.id,
@@ -640,9 +644,9 @@ export default function App() {
       checkOutAt: '',
       dateKey: today,
       hour: new Date().getHours(),
-      method,
+      method: dbMethod,
       gateResult,
-      note
+      note: finalNote
     };
     try {
       const batch = writeBatch(db);
@@ -1189,8 +1193,34 @@ export default function App() {
 
   const handleQueueCampaign = async (logs = []) => handleQueueAiOutreach(logs, []);
 
+  useEffect(() => {
+    try {
+      window.history.replaceState({ ...(window.history.state || {}), ipPage: page }, '');
+    } catch {
+      // Ignore history errors
+    }
+    const onPop = (e) => {
+      const target = e.state?.ipPage;
+      if (target && FLAT_NAV.some((n) => n.id === target) && canAccessPage(activeRole, target)) {
+        setPage(target);
+      } else {
+        setPage('dashboard');
+      }
+      if (drawerRef.current?.open) drawerRef.current.close();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [activeRole]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const navigate = (nextPage) => {
-    setPage(nextPage);
+    if (nextPage !== page) {
+      setPage(nextPage);
+      try {
+        window.history.pushState({ ...(window.history.state || {}), ipPage: nextPage }, '');
+      } catch {
+        // Ignore history errors
+      }
+    }
     if (drawerRef.current?.open) drawerRef.current.close();
   };
 
@@ -1310,6 +1340,9 @@ export default function App() {
           snapshot={memberSession.snapshot}
           memberMode
           colorScheme={colorScheme}
+          canInstallApp={Boolean(installPrompt)}
+          isAppInstalled={isAppInstalled}
+          onInstallApp={handleInstallApp}
           onToggleTheme={toggleQuickTheme}
           onToast={toast}
           onExit={handleMemberLogout}
@@ -1346,6 +1379,9 @@ export default function App() {
           onToggleTheme={toggleQuickTheme}
           onOwnerSignIn={handleSignIn}
           onMemberLogin={handleMemberLogin}
+          canInstallApp={Boolean(installPrompt)}
+          isAppInstalled={isAppInstalled}
+          onInstallApp={handleInstallApp}
           authHint={authHint}
           authFallbackUrl={authFallbackUrl}
         />

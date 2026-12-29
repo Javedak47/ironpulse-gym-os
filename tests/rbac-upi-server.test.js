@@ -181,4 +181,18 @@ test('toIstDateKey converts UTC timestamps to IST date while preserving plain YY
   assert.equal(addDaysIsoServer(null, 0), todayIsoIST());
 });
 
+test('manifest.webmanifest is valid JSON with PWA id, maskable icon, and Member App shortcut', async () => {
+  const fs = await import('node:fs');
+  const raw = fs.readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8');
+  const m = JSON.parse(raw);
+  assert.equal(m.id, '/');
+  assert.equal(m.start_url, '/');
+  assert.equal(m.display, 'standalone');
+  assert.equal(m.prefer_related_applications, false);
+  assert.ok(m.icons.some((i) => i.sizes === '192x192'));
+  assert.ok(m.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
+  assert.ok(m.shortcuts.some((s) => s.url === '/?mode=member'));
+});
+
+
 

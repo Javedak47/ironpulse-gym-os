@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "IronPulse OS — Gym Automation App",
   "short_name": "IronPulse OS",
   "description": "Smart Gym Management, QR Check-In, AI Client Agent, WhatsApp Reminders, GST Billing, Workouts, Diets & POS for Indian gyms.",
@@ -6,6 +7,7 @@
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
+  "prefer_related_applications": false,
   "background_color": "#14161a",
   "theme_color": "#f9571f",
   "lang": "en-IN",
@@ -32,6 +34,13 @@
   ],
   "shortcuts": [
     {
+      "name": "Member App Login",
+      "short_name": "Member App",
+      "description": "Open personal Member Pass, QR, Workout & Diet",
+      "url": "/?mode=member",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
       "name": "QR Check-In",
       "short_name": "QR Scan",
       "description": "Open camera QR attendance kiosk",
@@ -40,7 +49,7 @@
     },
     {
       "name": "AI Client Agent",
-      "short_name": "AI Agent",
+      "short_name": "Front Desk",
       "description": "Client chat, alerts & duplicate shield",
       "url": "/?tab=ai_agent",
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]

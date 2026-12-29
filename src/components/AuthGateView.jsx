@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  Download,
   ExternalLink,
   IdCard,
   LogIn,
@@ -17,6 +18,9 @@ export default function AuthGateView({
   onToggleTheme,
   onOwnerSignIn,
   onMemberLogin,
+  canInstallApp = false,
+  isAppInstalled = false,
+  onInstallApp,
   authHint = '',
   authFallbackUrl = ''
 }) {
@@ -50,15 +54,22 @@ export default function AuthGateView({
             <span>Smart Gym &amp; Member Portal</span>
           </div>
         </div>
-        <button
-          type="button"
-          className="icon-btn"
-          onClick={onToggleTheme}
-          aria-label="Theme badlein"
-          title="Light / Dark Theme"
-        >
-          {colorScheme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {canInstallApp && !isAppInstalled && onInstallApp ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onInstallApp}>
+              <Download size={14} aria-hidden="true" /> Install App
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onToggleTheme}
+            aria-label="Theme badlein"
+            title="Light / Dark Theme"
+          >
+            {colorScheme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+          </button>
+        </div>
       </div>
 
       <main className="auth-gate-card">
