@@ -201,3 +201,32 @@ test('turn-2 booking with existing member phone still triggers already_member sh
   assert.equal(audit.totalIssues, 1);
 });
 
+test('public replies avoid robotic AI/bot labels and handle natural Hinglish intents + bare names', () => {
+  const ctx = {
+    gym: { name: 'Shakti Fitness', openTime: '06:00', closeTime: '22:00', city: 'Jaipur', phone: '9876543210' },
+    plans: [{ name: 'Monthly', price: 1800, durationDays: 30 }],
+    classes: [],
+    trainers: [],
+    diets: []
+  };
+
+  for (const msg of ['hi', 'fees kya hai?', 'ladies timing safe hai?', 'parking aur locker hai?', 'student discount milega?', 'thanks bhai']) {
+    const res = buildSmartAgentReply({ message: msg, context: ctx, mode: 'public' });
+    assert.ok(!/\b(ai|bot|robot|duplicate shield|10-digit)\b/i.test(res.reply), `Robotic phrase leaked for "${msg}": ${res.reply}`);
+  }
+
+  const botCheck = buildSmartAgentReply({ message: 'kya ye bot hai?', context: ctx, mode: 'public' });
+  assert.ok(botCheck.reply.toLowerCase().includes('call back'));
+
+  const bareName = buildSmartAgentReply({
+    message: 'Priya Verma',
+    context: ctx,
+    clientState: { name: '', phone: '', goal: 'Fat Loss', slot: '' },
+    mode: 'public'
+  });
+  assert.equal(bareName.clientState.name, 'Priya Verma');
+  assert.ok(bareName.reply.includes('Priya'));
+  assert.ok(!bareName.reply.toLowerCase().includes('shubh naam'));
+});
+
+

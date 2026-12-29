@@ -22,7 +22,7 @@ import {
   encodeConciergePayload,
   findDuplicateMatch
 } from '../lib/aiAgent.js';
-import { buildWhatsAppUrl, todayISO } from '../lib/automation.js';
+import { buildWhatsAppUrl, formatTimeShort, todayISO } from '../lib/automation.js';
 import QrCodeImg from './QrCode.jsx';
 
 function renderSafeRichText(text) {
@@ -76,8 +76,9 @@ export default function AiAgentView({
       id: 'welcome',
       isWelcome: true,
       role: 'bot',
+      at: new Date().toISOString(),
       text: '',
-      source: 'IronPulse Sales AI'
+      source: 'Riya • Front Desk'
     }
   ]);
   const [scanResult, setScanResult] = useState(null);
@@ -114,7 +115,7 @@ export default function AiAgentView({
     const text = String(rawText ?? input).trim();
     if (!text || busy) return;
     setInput('');
-    const userMsg = { id: `u-${Date.now()}`, role: 'user', text };
+    const userMsg = { id: `u-${Date.now()}`, role: 'user', at: new Date().toISOString(), text };
     const history = messages
       .filter((m) => !m.isWelcome)
       .slice(-6)
@@ -131,7 +132,7 @@ export default function AiAgentView({
       });
 
       let finalReply = localRes.reply;
-      let sourceLabel = 'IronPulse Sales AI';
+      let sourceLabel = 'Riya • Front Desk';
 
       // Optionally enhance phrasing with Gemini Helium if server GEMINI_API_KEY is configured
       try {
@@ -149,11 +150,11 @@ export default function AiAgentView({
           const data = await res.json();
           if (data?.mode === 'gemini' && data?.reply) {
             finalReply = data.reply;
-            sourceLabel = 'Gemini Helium AI';
+            sourceLabel = 'Riya • Gemini Live';
           }
         }
       } catch {
-        // Fallback smoothly to deterministic local AI engine
+        // Fallback smoothly to natural local response
       }
 
       setClientState(localRes.clientState);
@@ -162,6 +163,7 @@ export default function AiAgentView({
         {
           id: `b-${Date.now() + 1}`,
           role: 'bot',
+          at: new Date().toISOString(),
           text: finalReply,
           action: localRes.action,
           whatsappUrl: localRes.whatsappUrl,
@@ -208,8 +210,9 @@ export default function AiAgentView({
       {
         id: `reset-${Date.now()}`,
         role: 'bot',
-        text: 'Nayi client conversation start ho gayi! Client ka sawal type karein ya quick prompt select karein.',
-        source: 'IronPulse Sales AI'
+        at: new Date().toISOString(),
+        text: 'Nayi client conversation start ho gayi! Client ka message type karke Riya ka natural reply test karein.',
+        source: 'Riya • Front Desk'
       }
     ]);
   };
@@ -269,10 +272,10 @@ export default function AiAgentView({
               <div className="agent-messages" aria-live="polite" aria-label="AI Agent conversation">
                 {messages.map((m) => {
                   const displayText = m.isWelcome
-                    ? `Namaste! Main **${gym?.name || 'My Gym'}** ka AI Client & Alert Agent hoon.\n` +
-                      `• Client se natural Hinglish mein baat karke **Free Trial** book kar sakta hoon.\n` +
-                      `• **New Member onboarding** aur **sabhi alerts** duplicate-free handle karta hoon.\n` +
-                      `• Har save par **Duplicate Shield** phone match check karta hai.`
+                    ? `Hey! Main **${gym?.name || 'My Gym'}** desk se Riya baat kar rahi hoon 😊\n` +
+                      `• Client chats natural WhatsApp tone mein test karein (no robotic AI feel).\n` +
+                      `• **New Member onboarding** aur **sabhi alerts** duplicate-free handle hote hain.\n` +
+                      `• Phone match hone par existing member/lead duplicate automatically rukta hai.`
                     : m.text;
                   const isSaved = Boolean(savedMsgIds[m.id]);
                   return (
@@ -310,11 +313,21 @@ export default function AiAgentView({
                         ) : null}
                       </div>
                     ) : null}
-                    {m.source ? <span className="agent-bubble-meta">{m.source}</span> : null}
+                    <span className="agent-bubble-meta">
+                      {m.source ? `${m.source}${m.at ? ` • ${formatTimeShort(m.at)}` : ''}` : m.at ? formatTimeShort(m.at) : ''}
+                    </span>
                   </div>
                   );
                 })}
-                {busy ? <div className="agent-bubble bot">Soch raha hoon...</div> : null}
+                {busy ? (
+                  <div className="agent-bubble bot" aria-label="Typing">
+                    <div className="typing-dots">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  </div>
+                ) : null}
                 <div ref={msgEndRef} />
               </div>
 
